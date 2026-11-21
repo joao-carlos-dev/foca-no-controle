@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, LogOut, User } from "lucide-react";
+import { ArrowLeft, LogOut, User, Bell } from "lucide-react";
 import { supabase } from "../integrations/supabase/client";
 import { useAuth } from "../hooks/use-auth";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
+import { subscribeToPushNotifications } from "../lib/pushNotifications";
 
 
 
@@ -90,7 +91,30 @@ export default function Perfil() {
     navigate("/auth");
   };
 
+  const [pushLoading, setPushLoading] = useState(false);
+  const [pushMessage, setPushMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
+  const handleEnablePush = async () => {
+    setPushLoading(true);
+    setPushMessage(null);
+    try {
+      await subscribeToPushNotifications();
+      setPushMessage({
+        type: "success",
+        text: "Alertas ativados neste aparelho com sucesso!",
+      });
+    } catch (err: any) {
+      setPushMessage({
+        type: "error",
+        text: err.message || "Não foi possível ativar as notificações.",
+      });
+    } finally {
+      setPushLoading(false);
+    }
+  };
 
   return (
     <div className="min-h-screen flex flex-col items-center px-4 py-8 animate-in fade-in duration-300">
@@ -246,6 +270,41 @@ export default function Perfil() {
                   {savedMessage}
                 </p>
               )}
+
+              {/* Notificações Push no aparelho (PWA) */}
+              <div className="p-4 rounded-2xl border border-border/50 bg-background/30 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <p className="text-sm font-semibold text-foreground flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-primary" />
+                      Notificações neste aparelho
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Receba avisos de contas direto na tela do celular ou computador.
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleEnablePush}
+                    disabled={pushLoading}
+                    className="shrink-0 rounded-xl cursor-pointer"
+                  >
+                    {pushLoading ? "Ativando..." : "Ativar"}
+                  </Button>
+                </div>
+
+                {pushMessage && (
+                  <p
+                    className={`text-xs font-medium ${pushMessage.type === "success"
+                        ? "text-income"
+                        : "text-destructive"
+                      }`}
+                  >
+                    {pushMessage.text}
+                  </p>
+                )}
+              </div>
 
               {/* Botão Salvar */}
               <Button

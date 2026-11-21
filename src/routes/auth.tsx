@@ -4,30 +4,51 @@ import { Input } from "../components/ui/input";
 import { supabase } from "../integrations/supabase/client";
 import logo from "../assets/logo_foca.png";
 
-type AuthMode = "login" | "register" | "forgot"
+type AuthMode = "login" | "register" | "forgot";
 
 export default function Auth() {
-  const [mode, setMode] = useState<AuthMode>("login")
+  const [mode, setMode] = useState<AuthMode>("login");
 
   // Estados Base
-  const [email, setEmail] = useState("")
-  const [password, setPassword] = useState("")
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
 
   // Estados de Cadastro
-  const [fullName, setFullName] = useState("")
-  const [phone, setPhone] = useState("")
-  const [notifyBefore, setNotifyBefore] = useState(true)
-  const [notifyOnDay, setNotifyOnDay] = useState(true)
-  const [notifyOverdue, setNotifyOverdue] = useState(true)
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [notifyBefore, setNotifyBefore] = useState(true);
+  const [notifyOnDay, setNotifyOnDay] = useState(true);
+  const [notifyOverdue, setNotifyOverdue] = useState(true);
 
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(false);
+
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const switchMode = (newMode: AuthMode) => {
+    setMode(newMode);
+    setFeedback(null);
+    setConfirmPassword("");
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setLoading(true)
+    e.preventDefault();
+    setLoading(true);
+    setFeedback(null);
 
     try {
       if (mode === "register") {
+        if (password !== confirmPassword) {
+          setFeedback({
+            type: "error",
+            message: "As senhas não coincidem. Verifique e tente novamente.",
+          });
+          setLoading(false);
+          return;
+        }
         const { error } = await supabase.auth.signUp({
           email,
           password,
@@ -37,38 +58,55 @@ export default function Auth() {
               phone: phone,
               notify_before: notifyBefore,
               notify_on_day: notifyOnDay,
-              notify_overdue: notifyOverdue
-            }
-          }
-        })
-        if (error) throw error
-        alert("Conta criada com sucesso! Faça login para continuar.")
-        setMode("login")
+              notify_overdue: notifyOverdue,
+            },
+          },
+        });
+        if (error) throw error;
 
+        setMode("login");
+        setConfirmPassword("");
+        setFeedback({
+          type: "success",
+          message:
+            "Conta criada com sucesso! Verifique seu e-mail para confirmar o cadastro e faça login.",
+        });
       } else if (mode === "login") {
-        const { error } = await supabase.auth.signInWithPassword({ email, password })
-        if (error) throw error
-
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (error) throw error;
       } else if (mode === "forgot") {
-        const { error } = await supabase.auth.resetPasswordForEmail(email)
-        if (error) throw error
-        alert("Instruções de recuperação enviadas para o seu e-mail.")
+        const { error } = await supabase.auth.resetPasswordForEmail(email);
+        if (error) throw error;
+        setFeedback({
+          type: "success",
+          message:
+            "Enviamos um link de recuperação para o seu e-mail. Verifique sua caixa de entrada ou spam.",
+        });
       }
     } catch (error: any) {
-      alert(error.message || "Ocorreu um erro.")
+      setFeedback({
+        type: "error",
+        message:
+          error.message ||
+          "Não foi possível completar a solicitação. Tente novamente.",
+      });
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }
+  };
 
   return (
     <div className="min-h-screen w-full flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-card p-8 rounded-2xl shadow-(--shadow-elegant) border border-border">
         <div className="flex justify-center mb-5">
           <div className="w-30 h-30 rounded-full overflow-hidden flex items-center justify-center shadow-sm">
-            <img src={logo}
-            alt="Foca no Controle Logo"
-            className="w-full h-full object-cover"
+            <img
+              src={logo}
+              alt="Foca no Controle Logo"
+              className="w-full h-full object-cover"
             />
           </div>
         </div>
@@ -84,29 +122,49 @@ export default function Auth() {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        {feedback && (
+          <div
+            className={`mb-4 p-3.5 rounded-xl text-xs font-medium border animate-in fade-in duration-200 ${feedback.type === "success"
+              ? "bg-income/10 text-income border-income/30"
+              : "bg-destructive/10 text-destructive border-destructive/30"
+              }`}
+          >
+            {feedback.message}
+          </div>
+        )}
 
+        <form onSubmit={handleSubmit} className="space-y-4">
           {/* Campos exclusivos do Cadastro */}
           {mode === "register" && (
             <>
               <div className="space-y-2">
-                <label className="text-sm font-medium block text-left">Nome completo</label>
+                <label className="text-sm font-medium block text-left">
+                  Nome completo
+                </label>
                 <Input
                   type="text"
+                  autoComplete="name"
                   placeholder="João Carlos"
                   value={fullName}
-                  onChange={(e: { target: { value: SetStateAction<string> } }) => setFullName(e.target.value)}
+                  onChange={(e: { target: { value: SetStateAction<string> } }) =>
+                    setFullName(e.target.value)
+                  }
                   required
                 />
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium block text-left">WhatsApp / Telefone</label>
+                <label className="text-sm font-medium block text-left">
+                  WhatsApp / Telefone
+                </label>
                 <Input
                   type="tel"
+                  autoComplete="tel"
                   placeholder="(00) 00000-0000"
                   value={phone}
-                  onChange={(e: { target: { value: SetStateAction<string> } }) => setPhone(e.target.value)}
+                  onChange={(e: { target: { value: SetStateAction<string> } }) =>
+                    setPhone(e.target.value)
+                  }
                   required
                 />
               </div>
@@ -117,21 +175,50 @@ export default function Auth() {
             <label className="text-sm font-medium block text-left">Email</label>
             <Input
               type="email"
+              autoComplete="email"
               placeholder="seu@email.com"
               value={email}
-              onChange={(e: { target: { value: SetStateAction<string> } }) => setEmail(e.target.value)}
+              onChange={(e: { target: { value: SetStateAction<string> } }) =>
+                setEmail(e.target.value)
+              }
               required
             />
           </div>
 
           {mode !== "forgot" && (
             <div className="space-y-2">
-              <label className="text-sm font-medium block text-left">Senha</label>
+              <label className="text-sm font-medium block text-left">
+                Senha
+              </label>
               <Input
                 type="password"
+                autoComplete={
+                  mode === "login" ? "current-password" : "new-password"
+                }
                 placeholder="••••••••"
                 value={password}
-                onChange={(e: { target: { value: SetStateAction<string> } }) => setPassword(e.target.value)}
+                onChange={(e: { target: { value: SetStateAction<string> } }) =>
+                  setPassword(e.target.value)
+                }
+                minLength={6}
+                required
+              />
+            </div>
+          )}
+
+          {mode === "register" && (
+            <div className="space-y-2">
+              <label className="text-sm font-medium block text-left">
+                Confirmar senha
+              </label>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                placeholder="••••••••"
+                value={confirmPassword}
+                onChange={(e: { target: { value: SetStateAction<string> } }) =>
+                  setConfirmPassword(e.target.value)
+                }
                 minLength={6}
                 required
               />
@@ -141,7 +228,9 @@ export default function Auth() {
           {/* Preferências de Notificação - Exclusivas do Cadastro */}
           {mode === "register" && (
             <div className="space-y-3 pt-2">
-              <label className="text-sm font-medium block text-left">Preferências de Notificação</label>
+              <label className="text-sm font-medium block text-left">
+                Preferências de Notificação
+              </label>
               <div className="space-y-2 bg-background/50 p-4 rounded-xl border border-border">
                 <label className="flex items-center gap-3 text-sm text-muted-foreground cursor-pointer hover:text-foreground transition-colors">
                   <input
@@ -174,11 +263,18 @@ export default function Auth() {
             </div>
           )}
 
-          <Button type="submit" className="w-full mt-6 cursor-pointer" disabled={loading}>
-            {loading ? "A processar..." : (
-              mode === "login" ? "Entrar" :
-                mode === "register" ? "Criar conta" : "Enviar link de recuperação"
-            )}
+          <Button
+            type="submit"
+            className="w-full mt-6 cursor-pointer"
+            disabled={loading}
+          >
+            {loading
+              ? "Processando..."
+              : mode === "login"
+                ? "Entrar"
+                : mode === "register"
+                  ? "Criar conta"
+                  : "Enviar link de recuperação"}
           </Button>
         </form>
 
@@ -187,14 +283,14 @@ export default function Auth() {
             <>
               <button
                 type="button"
-                onClick={() => setMode("register")}
+                onClick={() => switchMode("register")}
                 className="text-sm text-muted-foreground hover:text-primary transition-colors cursor-pointer block w-full"
               >
                 Não tem uma conta? Cadastre-se
               </button>
               <button
                 type="button"
-                onClick={() => setMode("forgot")}
+                onClick={() => switchMode("forgot")}
                 className="text-sm text-muted-foreground hover:text-primary transition-colors cursor-pointer block w-full"
               >
                 Esqueceu a senha?
@@ -203,7 +299,7 @@ export default function Auth() {
           ) : (
             <button
               type="button"
-              onClick={() => setMode("login")}
+              onClick={() => switchMode("login")}
               className="text-sm text-muted-foreground hover:text-primary transition-colors cursor-pointer block w-full"
             >
               Voltar para o login
@@ -212,5 +308,5 @@ export default function Auth() {
         </div>
       </div>
     </div>
-  )
+  );
 }

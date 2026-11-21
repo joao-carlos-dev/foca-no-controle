@@ -1,0 +1,21 @@
+{
+  "name": "Foca no Controle",
+  "short_name": "Foca Controle",
+  "description": "Controle de finanças pessoais",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0a0a",
+  "theme_color": "#d4af37",
+  "icons": [
+    {
+      "src": "/logo_foca.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/logo_foca.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
