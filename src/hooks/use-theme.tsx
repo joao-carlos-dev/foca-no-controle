@@ -5,7 +5,7 @@ type Theme = "dark" | "light";
 export function useTheme() {
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem("foconocontrole-theme") as Theme | null;
-    return saved || "dark"; // Padrão escuro
+    return saved || "light"; // Padrão escuro
   });
 
   useEffect(() => {
