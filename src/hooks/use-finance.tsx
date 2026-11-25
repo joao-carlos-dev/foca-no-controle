@@ -14,6 +14,10 @@ export interface Category {
 
 export interface Transaction {
   id: string;
+  user_id?: string;
+  updated_by?: string | null;
+  updated_at?: string | null;
+  created_at?: string;
   category_id: string;
   description: string;
   amount: number;
@@ -22,17 +26,27 @@ export interface Transaction {
   status: string;
 }
 
+interface WorkspaceMemberInfo {
+  user_id: string;
+  full_name?: string | null;
+}
+
+interface WorkspaceInfoResponse {
+  members?: WorkspaceMemberInfo[];
+}
+
 export function useFinance() {
   const { user } = useAuth();
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [membersById, setMembersById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!user) return;
 
     const fetchFinanceData = async () => {
-      const [catRes, txRes] = await Promise.all([
+      const [catRes, txRes, wsRes] = await Promise.all([
         supabase
           .from("categories")
           .select("*")
@@ -41,6 +55,7 @@ export function useFinance() {
           .from("transactions")
           .select("*")
           .order("date", { ascending: true }),
+        supabase.rpc("get_my_workspace_info"),
       ]);
 
       if (catRes.error) {
@@ -55,14 +70,33 @@ export function useFinance() {
         setTransactions(txRes.data || []);
       }
 
+      if (wsRes.error) {
+        console.error("Erro ao carregar membros do espaço:", wsRes.error);
+      } else {
+        const wsData = wsRes.data as WorkspaceInfoResponse | null;
+        if (wsData?.members) {
+          const map: Record<string, string> = {};
+          for (const m of wsData.members) {
+            map[m.user_id] = (m.full_name || "Usuário").trim().split(" ")[0];
+          }
+          setMembersById(map);
+        }
+      }
+
       setLoading(false);
     };
 
     fetchFinanceData();
   }, [user]);
 
-  //função para adicionar Transação
-  const addTransaction = async (categoryId: string, description: string, amount: number, date: string, type: string) => {
+  // Função para adicionar Transação
+  const addTransaction = async (
+    categoryId: string,
+    description: string,
+    amount: number,
+    date: string,
+    type: string
+  ) => {
     if (!user) return null;
 
     const newTx = {
@@ -92,7 +126,13 @@ export function useFinance() {
   };
 
   // Atualizámos a função para receber o tipo e a subcategoria (parent_id)
-  const addCategory = async (name: string, color: string, icon: string, type: string, parentId: string | null) => {
+  const addCategory = async (
+    name: string,
+    color: string,
+    icon: string,
+    type: string,
+    parentId: string | null
+  ) => {
     if (!user) return null;
 
     const newCat = {
@@ -101,7 +141,7 @@ export function useFinance() {
       color,
       icon,
       type,
-      parent_id: parentId
+      parent_id: parentId,
     };
 
     const { data, error } = await supabase
@@ -127,7 +167,7 @@ export function useFinance() {
     const { error } = await supabase
       .from("categories")
       .delete()
-      .eq("id", id); // Apaga onde o ID for igual
+      .eq("id", id);
 
     if (error) {
       console.error("Erro ao excluir categoria:", error);
@@ -135,13 +175,17 @@ export function useFinance() {
       return false;
     }
 
-    // Atualiza a lista na tela removendo instantaneamente a categoria excluída
     setCategories((prev) => prev.filter((cat) => cat.id !== id));
     return true;
   };
 
   // Atualizar lançamento existente
-  const updateTransaction = async (id: string, description: string, amount: number, date: string) => {
+  const updateTransaction = async (
+    id: string,
+    description: string,
+    amount: number,
+    date: string
+  ) => {
     if (!user) return null;
 
     const { data, error } = await supabase
@@ -149,7 +193,7 @@ export function useFinance() {
       .update({
         description: description || "Lançamento",
         amount,
-        date
+        date,
       })
       .eq("id", id)
       .select()
@@ -241,13 +285,11 @@ export function useFinance() {
       if (syncedKeys.has(syncKey)) continue;
       syncedKeys.add(syncKey);
 
-      // Verifica se já existe lançamento desta categoria no mês selecionado
       const hasInMonth = transactions.some(
         (tx) => tx.category_id === cat.id && tx.date.startsWith(monthPrefix)
       );
       if (hasInMonth) continue;
 
-      // Busca o lançamento mais recente anterior ao mês selecionado
       const previousTxs = transactions
         .filter((tx) => tx.category_id === cat.id && tx.date < `${monthPrefix}-01`)
         .sort((a, b) => b.date.localeCompare(a.date));
@@ -269,19 +311,18 @@ export function useFinance() {
     }
   };
 
-
-
   return {
     categories,
-    transactions, // Exportar
+    transactions,
+    membersById,
     loadingCategories: loading,
     addCategory,
     deleteCategory,
-    addTransaction, // Exportar
+    addTransaction,
     updateTransaction,
     deleteTransaction,
     toggleTransactionStatus,
     toggleCategoryFixed,
-    syncFixedExpenses
+    syncFixedExpenses,
   };
 }

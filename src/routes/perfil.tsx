@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowLeft, LogOut, User, Bell } from "lucide-react";
+import { ArrowLeft, Bell, Check, Copy, LogOut, RefreshCw, User, Users } from "lucide-react";
 import { supabase } from "../integrations/supabase/client";
 import { useAuth } from "../hooks/use-auth";
 import { Input } from "../components/ui/input";
@@ -8,6 +8,19 @@ import { Button } from "../components/ui/button";
 import { subscribeToPushNotifications } from "../lib/pushNotifications";
 
 
+interface WorkspaceMember {
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: string;
+}
+
+interface WorkspaceInfo {
+  id: string;
+  name: string;
+  invite_code: string;
+  members: WorkspaceMember[];
+}
 
 
 export default function Perfil() {
@@ -114,6 +127,95 @@ export default function Perfil() {
     } finally {
       setPushLoading(false);
     }
+  };
+
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [inviteCodeInput, setInviteCodeInput] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [wsLoading, setWsLoading] = useState(false);
+  const [wsMessage, setWsMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const fetchWorkspace = async () => {
+    const { data, error } = await supabase.rpc("get_my_workspace_info");
+    if (!error && data) {
+      setWorkspace(data as WorkspaceInfo);
+    }
+  };
+
+  useEffect(() => {
+    if (!user) return;
+    fetchWorkspace();
+  }, [user]);
+
+  const handleCopyCode = async () => {
+    if (!workspace?.invite_code) return;
+    await navigator.clipboard.writeText(workspace.invite_code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleRegenerateCode = async () => {
+    setWsLoading(true);
+    setWsMessage(null);
+    const { error } = await supabase.rpc("regenerate_invite_code");
+    if (error) {
+      setWsMessage({ type: "error", text: error.message });
+    } else {
+      await fetchWorkspace();
+      setWsMessage({ type: "success", text: "Novo código gerado!" });
+    }
+    setWsLoading(false);
+  };
+
+  const handleJoinWorkspace = async () => {
+    if (!inviteCodeInput.trim()) return;
+    const confirmed = window.confirm(
+      "Ao entrar neste espaço, você passará a visualizar e editar os dados compartilhados dele. Deseja continuar?"
+    );
+    if (!confirmed) return;
+
+    setWsLoading(true);
+    setWsMessage(null);
+    const { error } = await supabase.rpc("join_workspace_by_code", {
+      p_code: inviteCodeInput.trim(),
+    });
+
+    if (error) {
+      setWsMessage({ type: "error", text: error.message });
+    } else {
+      setInviteCodeInput("");
+      await fetchWorkspace();
+      setWsMessage({
+        type: "success",
+        text: "Você entrou no espaço compartilhado!",
+      });
+    }
+    setWsLoading(false);
+  };
+
+  const handleLeaveWorkspace = async () => {
+    const confirmed = window.confirm(
+      "Deseja sair deste espaço compartilhado e voltar para um espaço individual?"
+    );
+    if (!confirmed) return;
+
+    setWsLoading(true);
+    setWsMessage(null);
+    const { error } = await supabase.rpc("leave_shared_workspace");
+
+    if (error) {
+      setWsMessage({ type: "error", text: error.message });
+    } else {
+      await fetchWorkspace();
+      setWsMessage({
+        type: "success",
+        text: "Você voltou para um espaço individual.",
+      });
+    }
+    setWsLoading(false);
   };
 
   return (
@@ -297,8 +399,8 @@ export default function Perfil() {
                 {pushMessage && (
                   <p
                     className={`text-xs font-medium ${pushMessage.type === "success"
-                        ? "text-income"
-                        : "text-destructive"
+                      ? "text-income"
+                      : "text-destructive"
                       }`}
                   >
                     {pushMessage.text}
@@ -317,6 +419,130 @@ export default function Perfil() {
             </div>
           )}
         </form>
+
+        {/* Card: Espaço Compartilhado */}
+        {workspace && (
+          <div className="bg-card/40 rounded-3xl border border-border/50 p-6 sm:p-8 space-y-5 shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-primary/20 flex items-center justify-center text-primary shrink-0">
+                <Users className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Conta compartilhada
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Compartilhe lançamentos e categorias com outra pessoa usando e-mails diferentes.
+                </p>
+              </div>
+            </div>
+
+            {/* Lista de membros */}
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-muted-foreground">
+                Pessoas neste espaço ({workspace.members.length})
+              </p>
+              <div className="space-y-2">
+                {workspace.members.map((member) => (
+                  <div
+                    key={member.user_id}
+                    className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-border/40 bg-background/40"
+                  >
+                    <div>
+                      <p className="text-sm font-medium text-foreground">
+                        {member.full_name}
+                        {member.user_id === user?.id && (
+                          <span className="ml-2 text-xs text-primary">(você)</span>
+                        )}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{member.email}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Código de convite */}
+            <div className="p-4 rounded-2xl border border-border/50 bg-background/30 space-y-2">
+              <p className="text-xs font-medium text-muted-foreground">
+                Código de convite deste espaço
+              </p>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 px-3 py-2 rounded-xl bg-background/80 border border-border font-mono text-sm font-bold tracking-widest text-foreground">
+                  {workspace.invite_code}
+                </code>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleCopyCode}
+                  className="h-10 rounded-xl cursor-pointer"
+                >
+                  {copied ? <Check className="w-4 h-4 text-income" /> : <Copy className="w-4 h-4" />}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleRegenerateCode}
+                  disabled={wsLoading}
+                  title="Gerar novo código"
+                  className="h-10 rounded-xl cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Envie este código para a outra pessoa colar no perfil dela.
+              </p>
+            </div>
+
+            {/* Entrar no espaço de outra pessoa */}
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-muted-foreground">
+                Recebeu um código? Entre em outro espaço
+              </label>
+              <div className="flex gap-2">
+                <Input
+                  value={inviteCodeInput}
+                  onChange={(e) => setInviteCodeInput(e.target.value.toUpperCase())}
+                  placeholder="Digite o código (ex: A1B2C3D4)"
+                  className="bg-background/60 rounded-xl h-10 uppercase font-mono"
+                />
+                <Button
+                  type="button"
+                  onClick={handleJoinWorkspace}
+                  disabled={wsLoading || !inviteCodeInput.trim()}
+                  className="h-10 rounded-xl cursor-pointer shrink-0"
+                >
+                  Entrar
+                </Button>
+              </div>
+            </div>
+
+            {wsMessage && (
+              <p
+                className={`text-xs font-medium ${wsMessage.type === "success" ? "text-income" : "text-destructive"
+                  }`}
+              >
+                {wsMessage.text}
+              </p>
+            )}
+
+            {/* Sair do espaço compartilhado (só aparece se houver 2+ pessoas) */}
+            {workspace.members.length > 1 && (
+              <div className="pt-2 border-t border-border/40">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleLeaveWorkspace}
+                  disabled={wsLoading}
+                  className="w-full rounded-xl text-destructive hover:text-destructive cursor-pointer"
+                >
+                  Sair do espaço compartilhado
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

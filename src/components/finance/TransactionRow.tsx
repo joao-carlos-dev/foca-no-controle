@@ -1,7 +1,22 @@
 import { useState } from "react";
-import { 
-  ChevronRight, ChevronDown, Pin, PinOff, Trash2, Pencil, Calendar, CheckCircle2,
-  Briefcase, Bus, Smartphone, Globe, GraduationCap, Car, Shield, Check, X 
+import {
+  ChevronRight,
+  ChevronDown,
+  Pin,
+  PinOff,
+  Trash2,
+  Pencil,
+  Calendar,
+  CheckCircle2,
+  Briefcase,
+  Bus,
+  Smartphone,
+  Globe,
+  GraduationCap,
+  Car,
+  Shield,
+  Check,
+  X,
 } from "lucide-react";
 import { formatCurrency } from "../../lib/format";
 import { cn } from "../../lib/utils";
@@ -15,7 +30,7 @@ export const iconMap: Record<string, any> = {
   globe: Globe,
   graduation: GraduationCap,
   car: Car,
-  shield: Shield
+  shield: Shield,
 };
 
 interface TransactionRowProps {
@@ -30,12 +45,24 @@ interface TransactionRowProps {
   isRecurring?: boolean;
   amountColor?: string;
   onDelete?: () => void;
-  onAddTransaction?: (categoryId: string, description: string, amount: number, date: string, type: string) => Promise<boolean>;
-  onUpdateTransaction?: (id: string, description: string, amount: number, date: string) => Promise<boolean>;
+  onAddTransaction?: (
+    categoryId: string,
+    description: string,
+    amount: number,
+    date: string,
+    type: string
+  ) => Promise<boolean>;
+  onUpdateTransaction?: (
+    id: string,
+    description: string,
+    amount: number,
+    date: string
+  ) => Promise<boolean>;
   onDeleteTransaction?: (id: string) => Promise<boolean>;
   onToggleStatus?: (id: string, currentStatus: string) => Promise<boolean>;
   transactions?: any[];
   onToggleFixed?: () => void;
+  membersById?: Record<string, string>;
 }
 
 // Formata "2026-11-10" para "10/11"
@@ -45,39 +72,96 @@ function formatDayMonth(dateStr: string) {
   return `${day}/${month}`;
 }
 
+// Data local no formato YYYY-MM-DD (evita virar o dia após as 21h em UTC)
+function getLocalTodayStr() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function formatDateTimeBR(iso?: string | null) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function TransactionRow({
-  id, title, amount, color, iconName, type, isFixed, amountColor, 
-  onDelete, onAddTransaction, onUpdateTransaction, onDeleteTransaction, onToggleStatus, onToggleFixed, transactions = []
+  id,
+  title,
+  amount,
+  color,
+  iconName,
+  type,
+  isFixed,
+  amountColor,
+  onDelete,
+  onAddTransaction,
+  onUpdateTransaction,
+  onDeleteTransaction,
+  onToggleStatus,
+  onToggleFixed,
+  transactions = [],
+  membersById = {},
 }: TransactionRowProps) {
   const Icon = iconMap[iconName] || Briefcase;
-  
+
   const [isExpanded, setIsExpanded] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
-  
+
   const [newAmount, setNewAmount] = useState<number>(0);
   const [newNote, setNewNote] = useState("");
-  const [newDate, setNewDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newDate, setNewDate] = useState(getLocalTodayStr);
 
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState<number>(0);
   const [editNote, setEditNote] = useState("");
   const [editDate, setEditDate] = useState("");
 
-  // Data de hoje no formato YYYY-MM-DD para comparação direta
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = getLocalTodayStr();
+
+  const getAuthorInfo = (tx: any) => {
+    const creator = tx.user_id ? membersById[tx.user_id] : null;
+    const editor = tx.updated_by ? membersById[tx.updated_by] : null;
+
+    if (editor) {
+      const editedWhen = formatDateTimeBR(tx.updated_at);
+      const parts = [
+        creator ? `Criado por ${creator}` : null,
+        `Última edição por ${editor}${editedWhen ? ` em ${editedWhen}` : ""}`,
+      ].filter(Boolean);
+
+      return {
+        label: `Editado por ${editor}`,
+        tooltip: parts.join(" • "),
+      };
+    }
+
+    if (creator) {
+      const createdWhen = formatDateTimeBR(tx.created_at);
+      return {
+        label: `Criado por ${creator}`,
+        tooltip: `Criado por ${creator}${createdWhen ? ` em ${createdWhen}` : ""}`,
+      };
+    }
+
+    return null;
+  };
 
   // Calcula o crachá de vencimento da categoria (apenas para gastos com lançamentos)
   const getCategoryBadge = () => {
     if (type !== "expense" || transactions.length === 0) return null;
 
     const unpaid = transactions.filter((tx) => tx.status !== "paid");
-    
-    // Se todos os lançamentos estão pagos
+
     if (unpaid.length === 0) {
       return { status: "paid" as const, text: "Pago", borderColor: "var(--income)" };
     }
 
-    // Ordena os não pagos pela data mais antiga primeiro
     const sortedUnpaid = [...unpaid].sort((a, b) => a.date.localeCompare(b.date));
     const nextDue = sortedUnpaid[0];
     const dm = formatDayMonth(nextDue.date);
@@ -121,27 +205,32 @@ export function TransactionRow({
   };
 
   return (
-    <div className={cn(
-      "flex flex-col rounded-4xl border transition-colors shadow-sm",
-      isExpanded ? "bg-card/40" : "bg-card/20 hover:bg-accent/5"
-    )} style={{ borderColor: activeBorderColor }}>
-      
+    <div
+      className={cn(
+        "flex flex-col rounded-4xl border transition-colors shadow-sm",
+        isExpanded ? "bg-card/40" : "bg-card/20 hover:bg-accent/5"
+      )}
+      style={{ borderColor: activeBorderColor }}
+    >
       {/* LINHA PRINCIPAL DA CATEGORIA */}
-      <div 
+      <div
         className="flex flex-col sm:flex-row sm:items-center justify-between p-2 pr-4 cursor-pointer gap-4 sm:gap-0"
         onClick={() => setIsExpanded(!isExpanded)}
       >
         <div className="flex items-center gap-3">
           <div className="w-2 h-2 rounded-full ml-3" style={{ backgroundColor: activeBorderColor }} />
-          
-          <div className="w-10 h-10 rounded-full flex items-center justify-center bg-background/80 border border-border/50" style={{ color: activeBorderColor }}>
+
+          <div
+            className="w-10 h-10 rounded-full flex items-center justify-center bg-background/80 border border-border/50"
+            style={{ color: activeBorderColor }}
+          >
             <Icon className="w-5 h-5" />
           </div>
-          
+
           <div className="w-6 h-6 rounded-full bg-accent/20 flex items-center justify-center text-muted-foreground sm:flex">
             {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
           </div>
-          
+
           <div className="flex items-center gap-2 ml-1">
             <span className="font-semibold text-foreground text-sm">{title}</span>
             {isFixed && (
@@ -154,14 +243,15 @@ export function TransactionRow({
 
         {/* LADO DIREITO: Crachá de Vencimento + Valor + Ações */}
         <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-4 w-full sm:w-auto pl-12 sm:pl-0">
-          
           {badge && (
-            <div className={cn(
-              "flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border",
-              badge.status === "paid" && "bg-income/10 text-income border-income/30",
-              badge.status === "late" && "bg-destructive/10 text-destructive border-destructive/30",
-              badge.status === "pending" && "bg-warning/10 text-warning border-warning/30"
-            )}>
+            <div
+              className={cn(
+                "flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border",
+                badge.status === "paid" && "bg-income/10 text-income border-income/30",
+                badge.status === "late" && "bg-destructive/10 text-destructive border-destructive/30",
+                badge.status === "pending" && "bg-warning/10 text-warning border-warning/30"
+              )}
+            >
               {badge.status === "paid" ? (
                 <CheckCircle2 className="w-3.5 h-3.5" />
               ) : (
@@ -171,7 +261,10 @@ export function TransactionRow({
             </div>
           )}
 
-          <span className="font-bold text-sm sm:min-w-24 text-right" style={{ color: amountColor || 'var(--foreground)' }}>
+          <span
+            className="font-bold text-sm sm:min-w-24 text-right"
+            style={{ color: amountColor || "var(--foreground)" }}
+          >
             {formatCurrency(amount)}
           </span>
 
@@ -213,43 +306,55 @@ export function TransactionRow({
       {/* ÁREA EXPANDIDA (Lançamentos e Formulário) */}
       {isExpanded && (
         <div className="px-4 pb-4 pt-2 border-t border-border/30 mx-4">
-          
           <div className="space-y-2 mb-3">
-            {transactions.map(tx => {
+            {transactions.map((tx) => {
               const isPaid = tx.status === "paid";
               const isLate = !isPaid && tx.date < todayStr;
               const dm = formatDayMonth(tx.date);
+              const author = getAuthorInfo(tx);
 
               return editingTxId === tx.id ? (
                 /* MODO DE EDIÇÃO INLINE */
-                <div key={tx.id} className="flex flex-col sm:flex-row gap-3 p-3 rounded-xl bg-background/80 border border-border items-center animate-in fade-in zoom-in-95">
+                <div
+                  key={tx.id}
+                  className="flex flex-col sm:flex-row gap-3 p-3 rounded-xl bg-background/80 border border-border items-center animate-in fade-in zoom-in-95"
+                >
                   <div className="w-full sm:w-32">
                     <MoneyInput value={editAmount} onChange={setEditAmount} />
                   </div>
-                  <Input 
-                    placeholder="Nota (opcional)" 
-                    value={editNote} 
-                    onChange={e => setEditNote(e.target.value)} 
+                  <Input
+                    placeholder="Nota (opcional)"
+                    value={editNote}
+                    onChange={(e) => setEditNote(e.target.value)}
                     className="flex-1 bg-background"
                   />
-                  <Input 
-                    type="date" 
-                    value={editDate} 
-                    onChange={e => setEditDate(e.target.value)} 
+                  <Input
+                    type="date"
+                    value={editDate}
+                    onChange={(e) => setEditDate(e.target.value)}
                     className="w-full sm:w-auto bg-background"
                   />
                   <div className="flex gap-2">
-                    <button onClick={handleUpdate} className="w-8 h-8 rounded-full bg-primary/20 text-primary flex items-center justify-center hover:bg-primary/30 cursor-pointer">
+                    <button
+                      onClick={handleUpdate}
+                      className="w-8 h-8 rounded-full bg-primary/20 text-primary flex items-center justify-center hover:bg-primary/30 cursor-pointer"
+                    >
                       <Check className="w-4 h-4" />
                     </button>
-                    <button onClick={() => setEditingTxId(null)} className="w-8 h-8 rounded-full bg-destructive/10 text-destructive flex items-center justify-center hover:bg-destructive/20 cursor-pointer">
+                    <button
+                      onClick={() => setEditingTxId(null)}
+                      className="w-8 h-8 rounded-full bg-destructive/10 text-destructive flex items-center justify-center hover:bg-destructive/20 cursor-pointer"
+                    >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
               ) : (
                 /* VISUALIZAÇÃO PADRÃO DO LANÇAMENTO */
-                <div key={tx.id} className="flex flex-wrap items-center justify-between p-3 rounded-xl bg-background/50 border border-border/50 gap-2">
+                <div
+                  key={tx.id}
+                  className="flex flex-wrap items-center justify-between p-3 rounded-xl bg-background/50 border border-border/50 gap-2"
+                >
                   <div className="flex items-center gap-3 flex-wrap">
                     {/* Botão Paguei/Pago apenas para Gastos */}
                     {type === "expense" && (
@@ -288,10 +393,12 @@ export function TransactionRow({
 
                     {/* Data: com status de vencimento apenas para Gastos */}
                     {type === "expense" ? (
-                      <span className={cn(
-                        "flex items-center gap-1 text-xs font-medium",
-                        isPaid ? "text-income" : isLate ? "text-destructive" : "text-warning"
-                      )}>
+                      <span
+                        className={cn(
+                          "flex items-center gap-1 text-xs font-medium",
+                          isPaid ? "text-income" : isLate ? "text-destructive" : "text-warning"
+                        )}
+                      >
                         <Calendar className="w-3.5 h-3.5" />
                         {isPaid ? `Pago (${dm})` : isLate ? `Vence ${dm} • atrasada` : `Vence ${dm}`}
                       </span>
@@ -306,6 +413,15 @@ export function TransactionRow({
                       <span className="text-xs text-muted-foreground">• {tx.description}</span>
                     )}
                   </div>
+
+                  {author && (
+                    <span
+                      title={author.tooltip}
+                      className="ml-auto text-[11px] text-muted-foreground/80 whitespace-nowrap"
+                    >
+                      {author.label}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -317,29 +433,35 @@ export function TransactionRow({
               <div className="w-full sm:w-32">
                 <MoneyInput value={newAmount} onChange={setNewAmount} />
               </div>
-              <Input 
-                placeholder="Nota (opcional)" 
-                value={newNote} 
-                onChange={e => setNewNote(e.target.value)} 
+              <Input
+                placeholder="Nota (opcional)"
+                value={newNote}
+                onChange={(e) => setNewNote(e.target.value)}
                 className="flex-1 bg-background"
               />
-              <Input 
-                type="date" 
-                value={newDate} 
-                onChange={e => setNewDate(e.target.value)} 
+              <Input
+                type="date"
+                value={newDate}
+                onChange={(e) => setNewDate(e.target.value)}
                 className="w-full sm:w-auto bg-background"
               />
               <div className="flex gap-2">
-                <button onClick={handleSave} className="w-8 h-8 rounded-full bg-primary/20 text-primary flex items-center justify-center hover:bg-primary/30 cursor-pointer">
+                <button
+                  onClick={handleSave}
+                  className="w-8 h-8 rounded-full bg-primary/20 text-primary flex items-center justify-center hover:bg-primary/30 cursor-pointer"
+                >
                   <Check className="w-4 h-4" />
                 </button>
-                <button onClick={() => setIsAdding(false)} className="w-8 h-8 rounded-full bg-destructive/10 text-destructive flex items-center justify-center hover:bg-destructive/20 cursor-pointer">
+                <button
+                  onClick={() => setIsAdding(false)}
+                  className="w-8 h-8 rounded-full bg-destructive/10 text-destructive flex items-center justify-center hover:bg-destructive/20 cursor-pointer"
+                >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
           ) : (
-            <button 
+            <button
               onClick={() => setIsAdding(true)}
               className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-2 mt-2 px-2 py-1 rounded-md transition-colors cursor-pointer"
             >
