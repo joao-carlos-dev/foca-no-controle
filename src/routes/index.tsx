@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react";
-import { ChevronLeft, ChevronRight, User, LogOut, BarChart2, Sun, Moon } from "lucide-react";
+import { ChevronLeft, ChevronRight, User, LogOut, BarChart2, Sun, Moon, FileSpreadsheet } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import { formatCurrency, formatMonthYear } from "../lib/format";
@@ -15,6 +15,7 @@ import { SummaryCards } from "../components/finance/SummaryCard";
 import { supabase } from "../integrations/supabase/client";
 import { useTheme } from "../hooks/use-theme";
 import logo from "../assets/logo_foca.png";
+import { ImportSpreadsheetModal } from "../components/finance/ImportSpreadsheetModal";
 
 const CHART_COLORS = [
   "var(--chart-1)",
@@ -27,6 +28,7 @@ const CHART_COLORS = [
 export default function Dashboard() {
   const { theme, toggleTheme } = useTheme();
   const [currentDate, setCurrentDate] = useState(new Date());
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
   // Estados dos Modais
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
@@ -46,6 +48,7 @@ export default function Dashboard() {
     toggleTransactionStatus,
     toggleCategoryFixed,
     syncFixedExpenses,
+    importTransactionsBatch,
     loadingCategories,
   } = useFinance();
 
@@ -121,6 +124,7 @@ export default function Dashboard() {
     addPayment: addDebtPayment,
     updatePayment: updateDebtPayment,
     deletePayment: deleteDebtPayment,
+    importDebtsBatch
   } = useDebts();
 
   // Modal de Criar / Editar Dívida ou Valor a Receber
@@ -287,6 +291,17 @@ export default function Dashboard() {
     }
   }, [currentDate, loadingCategories, categories]);
 
+  const [hideOnboarding, setHideOnboarding] = useState(
+    () => localStorage.getItem("foca_hide_onboarding") === "1"
+  );
+
+  useEffect(() => {
+    if (!loadingCategories && localStorage.getItem("foca_onboarding_import") === "1") {
+      localStorage.removeItem("foca_onboarding_import");
+      setIsImportModalOpen(true);
+    }
+  }, [loadingCategories]);
+
   return (
     <div className="min-h-screen flex flex-col animate-in fade-in duration-500 pb-20">
       {/* 1. TOP BAR (Cabeçalho) */}
@@ -366,6 +381,42 @@ export default function Dashboard() {
       </header>
 
       <main className="p-6 space-y-6">
+        {!loadingCategories &&
+          !hideOnboarding &&
+          categories.length === 0 &&
+          debtItems.length === 0 && (
+            <div className="p-5 rounded-3xl border border-primary/30 bg-primary/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-base font-bold text-foreground">
+                  Bem-vindo ao Foca no Controle!
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Já controla seus gastos em uma planilha? Importe seu arquivo Excel ou CSV agora e deixe a IA organizar suas categorias, gastos e dívidas automaticamente.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  className="gap-2 rounded-full cursor-pointer"
+                  onClick={() => setIsImportModalOpen(true)}
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  Importar planilha
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="text-xs text-muted-foreground cursor-pointer"
+                  onClick={() => {
+                    localStorage.setItem("foca_hide_onboarding", "1");
+                    setHideOnboarding(true);
+                  }}
+                >
+                  Começar do zero
+                </Button>
+              </div>
+            </div>
+          )}
         {/* Cartões de Resumo */}
         <SummaryCards {...summary} />
 
@@ -421,13 +472,23 @@ export default function Dashboard() {
           <section>
             <div className="flex items-center justify-between mb-4 p-2">
               <h2 className="text-sm font-bold uppercase tracking-wider text-muted-foreground">Gastos</h2>
-              <Button
-                variant="outline"
-                className="gap-2 h-8 border-border/50 text-xs rounded-full cursor-pointer hover:bg-accent/50"
-                onClick={() => setIsCategoryModalOpen(true)}
-              >
-                + Nova categoria
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  className="gap-1.5 h-8 border-border/50 text-xs rounded-full cursor-pointer hover:bg-accent/50"
+                  onClick={() => setIsImportModalOpen(true)}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Importar planilha
+                </Button>
+                <Button
+                  variant="outline"
+                  className="gap-2 h-8 border-border/50 text-xs rounded-full cursor-pointer hover:bg-accent/50"
+                  onClick={() => setIsCategoryModalOpen(true)}
+                >
+                  + Nova categoria
+                </Button>
+              </div>
             </div>
 
             {/* Modal: Nova Categoria */}
@@ -533,6 +594,7 @@ export default function Dashboard() {
               ) : (
                 categories
                   .filter((cat) => cat.type === "expense" || !cat.type)
+                  .sort((a, b) => Number(Boolean(b.is_fixed)) - Number(Boolean(a.is_fixed)))
                   .map((cat) => {
                     const catTransactions = transactions.filter(
                       (tx) => tx.category_id === cat.id && tx.date.startsWith(currentMonthPrefix)
@@ -730,8 +792,8 @@ export default function Dashboard() {
               ? "Editar Dívida"
               : "Editar Valor a Receber"
             : debtModalType === "debt"
-            ? "Nova Dívida"
-            : "Novo Valor a Receber"
+              ? "Nova Dívida"
+              : "Novo Valor a Receber"
         }
       >
         <div className="space-y-4 mt-2">
@@ -787,6 +849,17 @@ export default function Dashboard() {
           </div>
         </div>
       </Dialog>
+
+      {/* Modal: Importar Planilha com IA */}
+      <ImportSpreadsheetModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        existingCategories={categories}
+        existingDebts={debtItems}
+        referenceYear={currentDate.getFullYear()}
+        onConfirmImportTransactions={importTransactionsBatch}
+        onConfirmImportDebts={importDebtsBatch}
+      />
     </div>
   );
 }

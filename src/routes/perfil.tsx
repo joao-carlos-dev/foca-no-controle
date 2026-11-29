@@ -25,6 +25,23 @@ interface WorkspaceInfo {
 
 export default function Perfil() {
 
+  function formatPhoneBR(value: string) {
+    const digits = value.replace(/\D/g, "").slice(0, 11);
+
+    if (digits.length === 0) return "";
+    if (digits.length <= 2) return `(${digits}`;
+    if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+    if (digits.length <= 10) {
+      return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+    }
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+  }
+
+  // Exige 11 dígitos: DDD válido (sem 0) + dígito 9 + 8 dígitos
+  function isValidWhatsAppBR(cleanPhone: string) {
+    return /^[1-9]{2}9\d{8}$/.test(cleanPhone);
+  }
+
   const EMAIL_FREQUENCIES = [
     { value: "on_day", label: "Apenas no dia do vencimento" },
     { value: "1_day_before", label: "1 dia antes e no dia do vencimento" },
@@ -33,6 +50,8 @@ export default function Perfil() {
     { value: "weekly", label: "Resumo semanal (toda segunda-feira)" },
   ];
   const [emailFrequency, setEmailFrequency] = useState("2_days_before");
+
+  const [phoneError, setPhoneError] = useState("");
 
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -58,7 +77,7 @@ export default function Perfil() {
 
       if (!error && data) {
         setFullName(data.full_name || "");
-        setPhone(data.phone || "");
+        setPhone(formatPhoneBR(data.phone || ""));
         setNotifyEmail(data.notify_email ?? true);
         setNotifyCsv(data.notify_csv ?? true);
         setEmailFrequency(data.email_frequency || "2_days_before");
@@ -73,6 +92,13 @@ export default function Perfil() {
     e.preventDefault();
     if (!user) return;
 
+    const cleanPhone = phone.replace(/\D/g, "");
+    if (cleanPhone.length > 0 && !isValidWhatsAppBR(cleanPhone)) {
+      setPhoneError("Digite um WhatsApp válido");
+      return;
+    }
+
+    setPhoneError("");
     setSaving(true);
     setSavedMessage("");
 
@@ -80,7 +106,7 @@ export default function Perfil() {
       .from("profiles")
       .update({
         full_name: fullName.trim(),
-        phone: phone.trim(),
+        phone: cleanPhone,
         notify_email: notifyEmail,
         notify_csv: notifyCsv,
         email_frequency: emailFrequency,
@@ -286,14 +312,27 @@ export default function Perfil() {
                   WhatsApp
                 </label>
                 <Input
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={15}
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="Ex: 48991268854"
-                  className="bg-background/60 rounded-xl h-11"
+                  onChange={(e) => {
+                    setPhone(formatPhoneBR(e.target.value));
+                    if (phoneError) setPhoneError("");
+                  }}
+                  placeholder="(48) 99999-9999"
+                  className={`bg-background/60 rounded-xl h-11 ${phoneError ? "border-destructive focus-visible:ring-destructive" : ""
+                    }`}
                 />
-                <p className="text-xs text-muted-foreground pt-0.5">
-                  Será usado para lembretes via WhatsApp (em breve).
-                </p>
+                {phoneError ? (
+                  <p className="text-xs font-medium text-destructive pt-0.5">
+                    {phoneError}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground pt-0.5">
+                    Será usado para lembretes via WhatsApp (em breve).
+                  </p>
+                )}
               </div>
 
               {/* Toggle 1: Lembretes por email + Frequência */}

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { supabase } from "../integrations/supabase/client";
 import { useAuth } from "./use-auth";
 
@@ -35,6 +35,15 @@ interface WorkspaceInfoResponse {
   members?: WorkspaceMemberInfo[];
 }
 
+export interface ImportedTransactionInput {
+  date: string;
+  type: "expense" | "income" | "investment";
+  category_name: string;
+  description: string;
+  amount: number;
+  status: "paid" | "pending";
+}
+
 export function useFinance() {
   const { user } = useAuth();
   const [categories, setCategories] = useState<Category[]>([]);
@@ -42,10 +51,10 @@ export function useFinance() {
   const [membersById, setMembersById] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (!user) return;
 
-    const fetchFinanceData = async () => {
+    const fetchFinanceData = useCallback(async () => {
+      if (!user) return;
+
       const [catRes, txRes, wsRes] = await Promise.all([
         supabase
           .from("categories")
@@ -84,245 +93,385 @@ export function useFinance() {
       }
 
       setLoading(false);
-    };
+    }, [user]);
 
-    fetchFinanceData();
-  }, [user]);
+    useEffect(() => {
+      if (!user) return;
 
-  // Função para adicionar Transação
-  const addTransaction = async (
-    categoryId: string,
-    description: string,
-    amount: number,
-    date: string,
-    type: string
-  ) => {
-    if (!user) return null;
+      fetchFinanceData();
 
-    const newTx = {
-      user_id: user.id,
-      category_id: categoryId,
-      description: description || "Lançamento",
-      amount,
-      date,
-      type,
-      status: type === "expense" ? "pending" : "paid", // Gastos entram pendentes para mostrar o vencimento
-    };
+      let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+      const scheduleRefresh = () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          fetchFinanceData();
+        }, 300);
+      };
 
-    const { data, error } = await supabase
-      .from("transactions")
-      .insert([newTx])
-      .select()
-      .single();
+      const channel = supabase
+        .channel(`finance-sync-${user.id}`)
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "categories" },
+          scheduleRefresh
+        )
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "transactions" },
+          scheduleRefresh
+        )
+        .subscribe();
 
-    if (error) {
-      console.error("Erro ao criar transação:", error);
-      alert("Erro ao gravar lançamento.");
-      return null;
-    }
+      return () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        supabase.removeChannel(channel);
+      };
+    }, [user, fetchFinanceData]);
 
-    setTransactions((prev) => [...prev, data]);
-    return data;
-  };
+    // Função para adicionar Transação
+    const addTransaction = async (
+      categoryId: string,
+      description: string,
+      amount: number,
+      date: string,
+      type: string
+    ) => {
+      if (!user) return null;
 
-  // Atualizámos a função para receber o tipo e a subcategoria (parent_id)
-  const addCategory = async (
-    name: string,
-    color: string,
-    icon: string,
-    type: string,
-    parentId: string | null
-  ) => {
-    if (!user) return null;
-
-    const newCat = {
-      user_id: user.id,
-      name,
-      color,
-      icon,
-      type,
-      parent_id: parentId,
-    };
-
-    const { data, error } = await supabase
-      .from("categories")
-      .insert([newCat])
-      .select()
-      .single();
-
-    if (error) {
-      console.error("Erro ao criar categoria:", error);
-      alert("Erro ao criar categoria.");
-      return null;
-    }
-
-    setCategories((prev) => [...prev, data]);
-    return data;
-  };
-
-  // Nova função para excluir
-  const deleteCategory = async (id: string) => {
-    if (!user) return false;
-
-    const { error } = await supabase
-      .from("categories")
-      .delete()
-      .eq("id", id);
-
-    if (error) {
-      console.error("Erro ao excluir categoria:", error);
-      alert("Erro ao excluir categoria.");
-      return false;
-    }
-
-    setCategories((prev) => prev.filter((cat) => cat.id !== id));
-    return true;
-  };
-
-  // Atualizar lançamento existente
-  const updateTransaction = async (
-    id: string,
-    description: string,
-    amount: number,
-    date: string
-  ) => {
-    if (!user) return null;
-
-    const { data, error } = await supabase
-      .from("transactions")
-      .update({
+      const newTx = {
+        user_id: user.id,
+        category_id: categoryId,
         description: description || "Lançamento",
         amount,
         date,
-      })
-      .eq("id", id)
-      .select()
-      .single();
+        type,
+        status: type === "expense" ? "pending" : "paid", // Gastos entram pendentes para mostrar o vencimento
+      };
 
-    if (error) {
-      console.error("Erro ao atualizar transação:", error);
-      alert("Erro ao atualizar lançamento.");
-      return null;
-    }
+      const { data, error } = await supabase
+        .from("transactions")
+        .insert([newTx])
+        .select()
+        .single();
 
-    setTransactions((prev) => prev.map((tx) => (tx.id === id ? data : tx)));
-    return data;
-  };
+      if (error) {
+        console.error("Erro ao criar transação:", error);
+        alert("Erro ao gravar lançamento.");
+        return null;
+      }
 
-  // Excluir lançamento individual
-  const deleteTransaction = async (id: string) => {
-    if (!user) return false;
+      setTransactions((prev) => [...prev, data]);
+      return data;
+    };
 
-    const { error } = await supabase
-      .from("transactions")
-      .delete()
-      .eq("id", id);
+    // Atualizámos a função para receber o tipo e a subcategoria (parent_id)
+    const addCategory = async (
+      name: string,
+      color: string,
+      icon: string,
+      type: string,
+      parentId: string | null
+    ) => {
+      if (!user) return null;
 
-    if (error) {
-      console.error("Erro ao excluir transação:", error);
-      alert("Erro ao excluir lançamento.");
-      return false;
-    }
+      const newCat = {
+        user_id: user.id,
+        name,
+        color,
+        icon,
+        type,
+        parent_id: parentId,
+      };
 
-    setTransactions((prev) => prev.filter((tx) => tx.id !== id));
-    return true;
-  };
+      const { data, error } = await supabase
+        .from("categories")
+        .insert([newCat])
+        .select()
+        .single();
 
-  // Alternar entre Pago e Pendente ao clicar em "Paguei"
-  const toggleTransactionStatus = async (id: string, currentStatus: string) => {
-    if (!user) return false;
-    const newStatus = currentStatus === "paid" ? "pending" : "paid";
+      if (error) {
+        console.error("Erro ao criar categoria:", error);
+        alert("Erro ao criar categoria.");
+        return null;
+      }
 
-    const { data, error } = await supabase
-      .from("transactions")
-      .update({ status: newStatus })
-      .eq("id", id)
-      .select()
-      .single();
+      setCategories((prev) => [...prev, data]);
+      return data;
+    };
 
-    if (error) {
-      console.error("Erro ao alterar estado:", error);
-      return false;
-    }
+    // Nova função para excluir
+    const deleteCategory = async (id: string) => {
+      if (!user) return false;
 
-    setTransactions((prev) => prev.map((tx) => (tx.id === id ? data : tx)));
-    return true;
-  };
+      const { error } = await supabase
+        .from("categories")
+        .delete()
+        .eq("id", id);
 
-  // Fixar ou desfixar uma categoria
-  const toggleCategoryFixed = async (id: string, currentFixed: boolean) => {
-    if (!user) return false;
+      if (error) {
+        console.error("Erro ao excluir categoria:", error);
+        alert("Erro ao excluir categoria.");
+        return false;
+      }
 
-    const { data, error } = await supabase
-      .from("categories")
-      .update({ is_fixed: !currentFixed })
-      .eq("id", id)
-      .select()
-      .single();
+      setCategories((prev) => prev.filter((cat) => cat.id !== id));
+      setTransactions((prev) => prev.filter((tx) => tx.category_id !== id));
+      return true;
+    };
 
-    if (error) {
-      console.error("Erro ao fixar categoria:", error);
-      return false;
-    }
+    // Atualizar lançamento existente
+    const updateTransaction = async (
+      id: string,
+      description: string,
+      amount: number,
+      date: string
+    ) => {
+      if (!user) return null;
 
-    setCategories((prev) => prev.map((cat) => (cat.id === id ? data : cat)));
-    return true;
-  };
+      const { data, error } = await supabase
+        .from("transactions")
+        .update({
+          description: description || "Lançamento",
+          amount,
+          date,
+        })
+        .eq("id", id)
+        .select()
+        .single();
 
-  // Replica automaticamente gastos de categorias fixas para o mês selecionado
-  const syncFixedExpenses = async (targetDate: Date, syncedKeys: Set<string>) => {
-    if (!user || loading) return;
+      if (error) {
+        console.error("Erro ao atualizar transação:", error);
+        alert("Erro ao atualizar lançamento.");
+        return null;
+      }
 
-    const year = targetDate.getFullYear();
-    const month = targetDate.getMonth() + 1;
-    const monthPrefix = `${year}-${String(month).padStart(2, "0")}`;
-    const lastDayOfMonth = new Date(year, month, 0).getDate();
+      setTransactions((prev) => prev.map((tx) => (tx.id === id ? data : tx)));
+      return data;
+    };
 
-    const fixedCategories = categories.filter((cat) => cat.is_fixed);
+    // Excluir lançamento individual
+    const deleteTransaction = async (id: string) => {
+      if (!user) return false;
 
-    for (const cat of fixedCategories) {
-      const syncKey = `${cat.id}-${monthPrefix}`;
-      if (syncedKeys.has(syncKey)) continue;
-      syncedKeys.add(syncKey);
+      const { error } = await supabase
+        .from("transactions")
+        .delete()
+        .eq("id", id);
 
-      const hasInMonth = transactions.some(
-        (tx) => tx.category_id === cat.id && tx.date.startsWith(monthPrefix)
-      );
-      if (hasInMonth) continue;
+      if (error) {
+        console.error("Erro ao excluir transação:", error);
+        alert("Erro ao excluir lançamento.");
+        return false;
+      }
 
-      const previousTxs = transactions
-        .filter((tx) => tx.category_id === cat.id && tx.date < `${monthPrefix}-01`)
-        .sort((a, b) => b.date.localeCompare(a.date));
+      setTransactions((prev) => prev.filter((tx) => tx.id !== id));
+      return true;
+    };
 
-      if (previousTxs.length === 0) continue;
+    // Alternar entre Pago e Pendente ao clicar em "Paguei"
+    const toggleTransactionStatus = async (id: string, currentStatus: string) => {
+      if (!user) return false;
+      const newStatus = currentStatus === "paid" ? "pending" : "paid";
 
-      const lastTx = previousTxs[0];
-      const originalDay = Number(lastTx.date.split("-")[2]) || 1;
-      const safeDay = Math.min(originalDay, lastDayOfMonth);
-      const newDate = `${monthPrefix}-${String(safeDay).padStart(2, "0")}`;
+      const { data, error } = await supabase
+        .from("transactions")
+        .update({ status: newStatus })
+        .eq("id", id)
+        .select()
+        .single();
 
-      await addTransaction(
-        cat.id,
-        lastTx.description,
-        Number(lastTx.amount),
-        newDate,
-        cat.type || "expense"
-      );
-    }
-  };
+      if (error) {
+        console.error("Erro ao alterar estado:", error);
+        return false;
+      }
 
-  return {
-    categories,
-    transactions,
-    membersById,
-    loadingCategories: loading,
-    addCategory,
-    deleteCategory,
-    addTransaction,
-    updateTransaction,
-    deleteTransaction,
-    toggleTransactionStatus,
-    toggleCategoryFixed,
-    syncFixedExpenses,
-  };
-}
+      setTransactions((prev) => prev.map((tx) => (tx.id === id ? data : tx)));
+      return true;
+    };
+
+    // Fixar ou desfixar uma categoria
+    const toggleCategoryFixed = async (id: string, currentFixed: boolean) => {
+      if (!user) return false;
+
+      const { data, error } = await supabase
+        .from("categories")
+        .update({ is_fixed: !currentFixed })
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error) {
+        console.error("Erro ao fixar categoria:", error);
+        return false;
+      }
+
+      setCategories((prev) => prev.map((cat) => (cat.id === id ? data : cat)));
+      return true;
+    };
+
+    // Replica automaticamente gastos de categorias fixas para o mês selecionado
+    const syncFixedExpenses = async (targetDate: Date, syncedKeys: Set<string>) => {
+      if (!user || loading) return;
+
+      const year = targetDate.getFullYear();
+      const month = targetDate.getMonth() + 1;
+      const monthPrefix = `${year}-${String(month).padStart(2, "0")}`;
+      const lastDayOfMonth = new Date(year, month, 0).getDate();
+
+      const fixedCategories = categories.filter((cat) => cat.is_fixed);
+
+      for (const cat of fixedCategories) {
+        const syncKey = `${cat.id}-${monthPrefix}`;
+        if (syncedKeys.has(syncKey)) continue;
+        syncedKeys.add(syncKey);
+
+        const hasInMonth = transactions.some(
+          (tx) => tx.category_id === cat.id && tx.date.startsWith(monthPrefix)
+        );
+        if (hasInMonth) continue;
+
+        const previousTxs = transactions
+          .filter((tx) => tx.category_id === cat.id && tx.date < `${monthPrefix}-01`)
+          .sort((a, b) => b.date.localeCompare(a.date));
+
+        if (previousTxs.length === 0) continue;
+
+        const lastTx = previousTxs[0];
+        const originalDay = Number(lastTx.date.split("-")[2]) || 1;
+        const safeDay = Math.min(originalDay, lastDayOfMonth);
+        const newDate = `${monthPrefix}-${String(safeDay).padStart(2, "0")}`;
+
+        await addTransaction(
+          cat.id,
+          lastTx.description,
+          Number(lastTx.amount),
+          newDate,
+          cat.type || "expense"
+        );
+      }
+    };
+
+    const normalizeText = (str: string) =>
+      str
+        .trim()
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "");
+
+    // Importa categorias faltantes e lançamentos em lote
+    const importTransactionsBatch = async (items: ImportedTransactionInput[]) => {
+      if (!user || items.length === 0) return { inserted: 0, createdCategories: 0 };
+
+      // 1. Mapeia categorias já existentes (por nome normalizado + tipo)
+      const existingMap = new Map<string, Category>();
+      categories.forEach((cat) => {
+        existingMap.set(`${normalizeText(cat.name)}::${cat.type || "expense"}`, cat);
+      });
+
+      // 2. Identifica categorias novas necessárias
+      const categoriesToCreate: {
+        user_id: string;
+        name: string;
+        color: string;
+        icon: string;
+        type: string;
+        parent_id: null;
+      }[] = [];
+
+      const queuedNewKeys = new Set<string>();
+
+      for (const item of items) {
+        const key = `${normalizeText(item.category_name)}::${item.type}`;
+        if (!existingMap.has(key) && !queuedNewKeys.has(key)) {
+          queuedNewKeys.add(key);
+          categoriesToCreate.push({
+            user_id: user.id,
+            name: item.category_name.trim(),
+            color: "var(--chart-1)",
+            icon: "briefcase",
+            type: item.type,
+            parent_id: null,
+          });
+        }
+      }
+
+      let createdCats: Category[] = [];
+      if (categoriesToCreate.length > 0) {
+        const { data, error } = await supabase
+          .from("categories")
+          .insert(categoriesToCreate)
+          .select();
+
+        if (error) {
+          console.error("Erro ao criar categorias da planilha:", error);
+          throw new Error("Não foi possível criar as novas categorias.");
+        }
+
+        createdCats = data || [];
+        createdCats.forEach((cat) => {
+          existingMap.set(`${normalizeText(cat.name)}::${cat.type || "expense"}`, cat);
+        });
+        setCategories((prev) => [...prev, ...createdCats]);
+      }
+
+      // 3. Monta os lançamentos vinculando aos IDs das categorias
+      const txsToInsert = items
+        .map((item) => {
+          const key = `${normalizeText(item.category_name)}::${item.type}`;
+          const cat = existingMap.get(key);
+          if (!cat) return null;
+
+          return {
+            user_id: user.id,
+            category_id: cat.id,
+            description: item.description?.trim() || "Lançamento",
+            amount: Number(item.amount),
+            date: item.date,
+            type: item.type,
+            status: item.type === "expense" ? item.status : "paid",
+          };
+        })
+        .filter((tx): tx is NonNullable<typeof tx> => tx !== null);
+
+      if (txsToInsert.length === 0) {
+        return { inserted: 0, createdCategories: createdCats.length };
+      }
+
+      const { data: insertedTxs, error: txError } = await supabase
+        .from("transactions")
+        .insert(txsToInsert)
+        .select();
+
+      if (txError) {
+        console.error("Erro ao inserir lançamentos em lote:", txError);
+        throw new Error("Erro ao salvar os lançamentos importados.");
+      }
+
+      if (insertedTxs) {
+        setTransactions((prev) =>
+          [...prev, ...insertedTxs].sort((a, b) => a.date.localeCompare(b.date))
+        );
+      }
+
+      return {
+        inserted: insertedTxs?.length || 0,
+        createdCategories: createdCats.length,
+      };
+    };
+
+    return {
+      categories,
+      transactions,
+      membersById,
+      loadingCategories: loading,
+      addCategory,
+      deleteCategory,
+      addTransaction,
+      updateTransaction,
+      deleteTransaction,
+      toggleTransactionStatus,
+      toggleCategoryFixed,
+      syncFixedExpenses,
+      importTransactionsBatch
+    };
+  }

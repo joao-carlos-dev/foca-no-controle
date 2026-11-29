@@ -5,6 +5,7 @@ import Perfil from './routes/perfil';
 import Auth from './routes/auth';
 import { Layout } from './components/ui/layout';
 import { AuthProvider, useAuth } from './hooks/use-auth';
+import RedefinirSenha from './routes/redefinir-senha';
 
 // Componente para proteger as páginas (Dashboard, etc.)
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -25,6 +26,7 @@ function AppRoutes() {
       <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
       <Route path="/visao-anual" element={<ProtectedRoute><VisaoAnual /></ProtectedRoute>} />
       <Route path="/perfil" element={<ProtectedRoute><Perfil /></ProtectedRoute>} />
+      <Route path="/redefinir-senha" element={<RedefinirSenha />} />
     </Routes>
   );
 }

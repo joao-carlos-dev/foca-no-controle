@@ -173,7 +173,8 @@ export function TransactionRow({
   };
 
   const badge = getCategoryBadge();
-  const activeBorderColor = badge ? badge.borderColor : color;
+  const activeAccentColor = badge ? badge.borderColor : color;
+  const cardBorderColor = type === "expense" && badge ? badge.borderColor : undefined;
 
   const handleSave = async () => {
     if (newAmount <= 0) return;
@@ -207,10 +208,10 @@ export function TransactionRow({
   return (
     <div
       className={cn(
-        "flex flex-col rounded-4xl border transition-colors shadow-sm",
+        "flex flex-col rounded-4xl border border-border/50 transition-colors shadow-sm",
         isExpanded ? "bg-card/40" : "bg-card/20 hover:bg-accent/5"
       )}
-      style={{ borderColor: activeBorderColor }}
+      style={cardBorderColor ? { borderColor: cardBorderColor } : undefined}
     >
       {/* LINHA PRINCIPAL DA CATEGORIA */}
       <div
@@ -218,11 +219,11 @@ export function TransactionRow({
         onClick={() => setIsExpanded(!isExpanded)}
       >
         <div className="flex items-center gap-3">
-          <div className="w-2 h-2 rounded-full ml-3" style={{ backgroundColor: activeBorderColor }} />
+          <div className="w-2 h-2 rounded-full ml-3" style={{ backgroundColor: activeAccentColor }} />
 
           <div
             className="w-10 h-10 rounded-full flex items-center justify-center bg-background/80 border border-border/50"
-            style={{ color: activeBorderColor }}
+            style={{ color: activeAccentColor }}
           >
             <Icon className="w-5 h-5" />
           </div>

@@ -3,6 +3,7 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { supabase } from "../integrations/supabase/client";
 import logo from "../assets/logo_foca.png";
+import { formatPhoneBR, isValidWhatsAppBR } from "../lib/phone";
 
 type AuthMode = "login" | "register" | "forgot";
 
@@ -23,6 +24,8 @@ export default function Auth() {
 
   const [loading, setLoading] = useState(false);
 
+  const [phoneError, setPhoneError] = useState("");
+
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -35,6 +38,16 @@ export default function Auth() {
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
+    const cleanPhone = phone.replace(/\D/g, "");
+
+    // Se o WhatsApp for opcional, mantenha `cleanPhone.length > 0 &&`.
+    // Se quiser tornar obrigatório no cadastro, troque por `if (!isValidWhatsAppBR(cleanPhone))`.
+    if (cleanPhone.length > 0 && !isValidWhatsAppBR(cleanPhone)) {
+      setPhoneError("Digite um WhatsApp válido com DDD e 11 dígitos. Ex: (48) 99126-8854");
+      return;
+    }
+
+    setPhoneError("");
     e.preventDefault();
     setLoading(true);
     setFeedback(null);
@@ -78,7 +91,9 @@ export default function Auth() {
         });
         if (error) throw error;
       } else if (mode === "forgot") {
-        const { error } = await supabase.auth.resetPasswordForEmail(email);
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: `${window.location.origin}/redefinir-senha`,
+        });
         if (error) throw error;
         setFeedback({
           type: "success",
@@ -153,20 +168,27 @@ export default function Auth() {
                 />
               </div>
 
-              <div className="space-y-2">
-                <label className="text-sm font-medium block text-left">
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-foreground">
                   WhatsApp / Telefone
                 </label>
                 <Input
                   type="tel"
-                  autoComplete="tel"
-                  placeholder="(00) 00000-0000"
+                  inputMode="numeric"
+                  maxLength={15}
                   value={phone}
-                  onChange={(e: { target: { value: SetStateAction<string> } }) =>
-                    setPhone(e.target.value)
-                  }
-                  required
+                  onChange={(e) => {
+                    setPhone(formatPhoneBR(e.target.value));
+                    if (phoneError) setPhoneError("");
+                  }}
+                  placeholder="(00) 00000-0000"
+                  className={phoneError ? "border-destructive focus-visible:ring-destructive" : ""}
                 />
+                {phoneError && (
+                  <p className="text-xs font-medium text-destructive pt-0.5">
+                    {phoneError}
+                  </p>
+                )}
               </div>
             </>
           )}

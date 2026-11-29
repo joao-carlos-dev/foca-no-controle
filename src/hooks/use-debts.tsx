@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { supabase } from "../integrations/supabase/client";
 import { useAuth } from "./use-auth";
 
@@ -17,28 +17,71 @@ export interface DebtPayment {
   date: string;
 }
 
+export interface ImportedDebtInput {
+  name: string;
+  total_amount: number;
+  type: "debt" | "receivable";
+}
+
+export interface ImportedDebtPaymentInput {
+  debt_name: string;
+  amount: number;
+  description: string;
+  date: string;
+  debt_type: "debt" | "receivable";
+}
+
 export function useDebts() {
   const { user } = useAuth();
   const [items, setItems] = useState<DebtReceivable[]>([]);
   const [payments, setPayments] = useState<DebtPayment[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const fetchAll = useCallback(async () => {
+    if (!user) return;
+
+    const [itemsRes, paymentsRes] = await Promise.all([
+      supabase.from("debts_receivables").select("*").order("created_at", { ascending: true }),
+      supabase.from("debt_payments").select("*").order("date", { ascending: false }),
+    ]);
+
+    if (!itemsRes.error) setItems(itemsRes.data || []);
+    if (!paymentsRes.error) setPayments(paymentsRes.data || []);
+    setLoading(false);
+  }, [user]);
+
   useEffect(() => {
     if (!user) return;
 
-    const fetchAll = async () => {
-      const [itemsRes, paymentsRes] = await Promise.all([
-        supabase.from("debts_receivables").select("*").order("created_at", { ascending: true }),
-        supabase.from("debt_payments").select("*").order("date", { ascending: false }),
-      ]);
+    fetchAll();
 
-      if (!itemsRes.error) setItems(itemsRes.data || []);
-      if (!paymentsRes.error) setPayments(paymentsRes.data || []);
-      setLoading(false);
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchAll();
+      }, 300);
     };
 
-    fetchAll();
-  }, [user]);
+    const channel = supabase
+      .channel(`debts-sync-${user.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "debts_receivables" },
+        scheduleRefresh
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "debt_payments" },
+        scheduleRefresh
+      )
+      .subscribe();
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      supabase.removeChannel(channel);
+    };
+  }, [user, fetchAll]);
 
   const addItem = async (name: string, totalAmount: number, type: "debt" | "receivable") => {
     if (!user) return null;
@@ -129,6 +172,120 @@ export function useDebts() {
     return true;
   };
 
+  const normalizeText = (str: string) =>
+    str
+      .trim()
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+
+  const importDebtsBatch = async (
+    debtsToImport: ImportedDebtInput[],
+    paymentsToImport: ImportedDebtPaymentInput[]
+  ) => {
+    if (!user || (debtsToImport.length === 0 && paymentsToImport.length === 0)) {
+      return { createdDebts: 0, createdPayments: 0 };
+    }
+
+    // 1. Mapeia dívidas/valores a receber já existentes pelo nome normalizado + tipo
+    const debtMap = new Map<string, DebtReceivable>();
+    items.forEach((d) => {
+      debtMap.set(`${normalizeText(d.name)}::${d.type}`, d);
+    });
+
+    // 2. Identifica dívidas novas (incluindo alguma referenciada só em pagamentos)
+    const toCreate: {
+      user_id: string;
+      name: string;
+      total_amount: number;
+      type: "debt" | "receivable";
+    }[] = [];
+    const queuedKeys = new Set<string>();
+
+    for (const d of debtsToImport) {
+      const key = `${normalizeText(d.name)}::${d.type}`;
+      if (!debtMap.has(key) && !queuedKeys.has(key)) {
+        queuedKeys.add(key);
+        toCreate.push({
+          user_id: user.id,
+          name: d.name.trim(),
+          total_amount: Number(d.total_amount),
+          type: d.type,
+        });
+      }
+    }
+
+    for (const p of paymentsToImport) {
+      const key = `${normalizeText(p.debt_name)}::${p.debt_type}`;
+      if (!debtMap.has(key) && !queuedKeys.has(key)) {
+        queuedKeys.add(key);
+        toCreate.push({
+          user_id: user.id,
+          name: p.debt_name.trim(),
+          total_amount: Number(p.amount),
+          type: p.debt_type,
+        });
+      }
+    }
+
+    let createdDebts: DebtReceivable[] = [];
+    if (toCreate.length > 0) {
+      const { data, error } = await supabase
+        .from("debts_receivables")
+        .insert(toCreate)
+        .select();
+
+      if (error) {
+        console.error("Erro ao importar dívidas:", error);
+        throw new Error("Não foi possível salvar as dívidas importadas.");
+      }
+
+      createdDebts = data || [];
+      createdDebts.forEach((d) => {
+        debtMap.set(`${normalizeText(d.name)}::${d.type}`, d);
+      });
+      setItems((prev) => [...prev, ...createdDebts]);
+    }
+
+    // 3. Vincula e insere os pagamentos das dívidas
+    const paymentsPayload = paymentsToImport
+      .map((p) => {
+        const debt = debtMap.get(`${normalizeText(p.debt_name)}::${p.debt_type}`);
+        if (!debt) return null;
+        return {
+          user_id: user.id,
+          debt_id: debt.id,
+          amount: Number(p.amount),
+          description: p.description?.trim() || "Pagamento",
+          date: p.date,
+        };
+      })
+      .filter((p): p is NonNullable<typeof p> => p !== null);
+
+    let createdPayments: DebtPayment[] = [];
+    if (paymentsPayload.length > 0) {
+      const { data, error } = await supabase
+        .from("debt_payments")
+        .insert(paymentsPayload)
+        .select();
+
+      if (error) {
+        console.error("Erro ao importar pagamentos de dívidas:", error);
+        throw new Error("Não foi possível salvar os pagamentos das dívidas.");
+      }
+
+      createdPayments = data || [];
+      setPayments((prev) =>
+        [...createdPayments, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+      );
+    }
+
+    return {
+      createdDebts: createdDebts.length,
+      createdPayments: createdPayments.length,
+    };
+  };
+
   return {
     items,
     payments,
@@ -139,5 +296,6 @@ export function useDebts() {
     addPayment,
     updatePayment,
     deletePayment,
+    importDebtsBatch
   };
 }
