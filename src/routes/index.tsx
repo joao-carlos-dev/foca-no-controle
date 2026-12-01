@@ -25,6 +25,8 @@ const CHART_COLORS = [
   "var(--chart-5)",
 ];
 
+const SKIPPED_FIXED_STORAGE_KEY = "foca_skipped_fixed";
+
 export default function Dashboard() {
   const { theme, toggleTheme } = useTheme();
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -54,13 +56,65 @@ export default function Dashboard() {
 
   // Estados do Modal de Exclusão
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [categoryToDelete, setCategoryToDelete] = useState<{ id: string; name: string } | null>(null);
+  const [categoryToDelete, setCategoryToDelete] = useState<{
+    id: string;
+    name: string;
+    hasOtherMonths: boolean;
+  } | null>(null);
+
+  // Mantém categorias recém-criadas ou esvaziadas manualmente visíveis na sessão atual
+  const [visibleEmptyCatIds, setVisibleEmptyCatIds] = useState<Set<string>>(new Set());
+
+  const currentMonthPrefix = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}`;
+  const currentMonthLabel = formatMonthYear(currentDate).split(" de ")[0].toUpperCase();
+
+  const markFixedSkippedForMonth = (categoryId: string, monthPrefix: string) => {
+    try {
+      const saved = localStorage.getItem(SKIPPED_FIXED_STORAGE_KEY);
+      const next = new Set<string>(saved ? JSON.parse(saved) : []);
+      next.add(`${categoryId}::${monthPrefix}`);
+      localStorage.setItem(SKIPPED_FIXED_STORAGE_KEY, JSON.stringify(Array.from(next)));
+    } catch {
+      // ignora erro de storage
+    }
+  };
+
+  const unmarkFixedSkippedForMonth = (categoryId: string, monthPrefix: string) => {
+    try {
+      const saved = localStorage.getItem(SKIPPED_FIXED_STORAGE_KEY);
+      if (!saved) return;
+      const next = new Set<string>(JSON.parse(saved));
+      if (next.delete(`${categoryId}::${monthPrefix}`)) {
+        localStorage.setItem(SKIPPED_FIXED_STORAGE_KEY, JSON.stringify(Array.from(next)));
+      }
+    } catch {
+      // ignora erro de storage
+    }
+  };
 
   const nextMonth = () => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1));
   const prevMonth = () => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1));
 
   const handleSaveCategory = async () => {
     if (!newCatName.trim()) return;
+
+    const normalizedNew = newCatName.trim().toLowerCase();
+    // Se já existir categoria com mesmo nome e tipo em outro mês, apenas exibe no mês atual sem duplicar
+    const existingSameCat = categories.find(
+      (c) =>
+        c.name.trim().toLowerCase() === normalizedNew &&
+        (c.type || "expense") === newCatType
+    );
+
+    if (existingSameCat) {
+      unmarkFixedSkippedForMonth(existingSameCat.id, currentMonthPrefix);
+      setVisibleEmptyCatIds((prev) => new Set(prev).add(existingSameCat.id));
+      setNewCatName("");
+      setNewCatType("expense");
+      setNewCatParent("");
+      setIsCategoryModalOpen(false);
+      return;
+    }
 
     const parentId = newCatParent === "" ? null : newCatParent;
 
@@ -73,6 +127,7 @@ export default function Dashboard() {
     );
 
     if (result) {
+      setVisibleEmptyCatIds((prev) => new Set(prev).add(result.id));
       setNewCatName("");
       setNewCatType("expense");
       setNewCatParent("");
@@ -81,15 +136,55 @@ export default function Dashboard() {
   };
 
   const handleDeleteCategory = (id: string, name: string) => {
-    setCategoryToDelete({ id, name });
+    const hasOtherMonths = transactions.some(
+      (tx) => tx.category_id === id && !tx.date.startsWith(currentMonthPrefix)
+    );
+    setCategoryToDelete({ id, name, hasOtherMonths });
     setIsDeleteModalOpen(true);
   };
 
-  const confirmDeleteCategory = async () => {
+  // Exclui SOMENTE os lançamentos do mês atual (preserva mês anterior e demais meses)
+  const confirmDeleteCategoryMonthOnly = async () => {
+    if (!categoryToDelete) return;
+
+    const { id, hasOtherMonths } = categoryToDelete;
+    const monthTxs = transactions.filter(
+      (tx) => tx.category_id === id && tx.date.startsWith(currentMonthPrefix)
+    );
+
+    for (const tx of monthTxs) {
+      await deleteTransaction(tx.id);
+    }
+
+    // Impede que um gasto FIXO seja recriado automaticamente neste mês
+    markFixedSkippedForMonth(id, currentMonthPrefix);
+
+    setVisibleEmptyCatIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+
+    // Se não existir nenhum lançamento em outros meses, remove a categoria órfã
+    if (!hasOtherMonths) {
+      await deleteCategory(id);
+    }
+
+    setIsDeleteModalOpen(false);
+    setCategoryToDelete(null);
+  };
+
+  // Exclui a categoria e todos os lançamentos em todos os meses
+  const confirmDeleteCategoryAllMonths = async () => {
     if (!categoryToDelete) return;
 
     const success = await deleteCategory(categoryToDelete.id);
     if (success) {
+      setVisibleEmptyCatIds((prev) => {
+        const next = new Set(prev);
+        next.delete(categoryToDelete.id);
+        return next;
+      });
       setIsDeleteModalOpen(false);
       setCategoryToDelete(null);
     }
@@ -103,6 +198,9 @@ export default function Dashboard() {
     type: string
   ) => {
     const result = await addTransaction(categoryId, note, amount, date, type);
+    if (result) {
+      unmarkFixedSkippedForMonth(categoryId, date.slice(0, 7));
+    }
     return !!result;
   };
 
@@ -112,7 +210,39 @@ export default function Dashboard() {
   };
 
   const handleDeleteTransaction = async (id: string) => {
-    return await deleteTransaction(id);
+    const targetTx = transactions.find((tx) => tx.id === id);
+    const success = await deleteTransaction(id);
+
+    if (success && targetTx) {
+      const txMonthPrefix = targetTx.date.slice(0, 7);
+      const remainingInMonth = transactions.filter(
+        (tx) =>
+          tx.id !== id &&
+          tx.category_id === targetTx.category_id &&
+          tx.date.startsWith(txMonthPrefix)
+      );
+
+      if (remainingInMonth.length === 0) {
+        markFixedSkippedForMonth(targetTx.category_id, txMonthPrefix);
+        // Mantém a linha visível em R$ 0,00 caso o usuário queira relançar na hora
+        setVisibleEmptyCatIds((prev) => new Set(prev).add(targetTx.category_id));
+      }
+    }
+
+    return success;
+  };
+
+  const shouldShowCategoryInMonth = (catId: string) => {
+    const hasTxInCurrentMonth = transactions.some(
+      (tx) => tx.category_id === catId && tx.date.startsWith(currentMonthPrefix)
+    );
+    if (hasTxInCurrentMonth) return true;
+
+    // Mostra se for uma categoria nova sem nenhum lançamento em nenhum mês ainda
+    const hasTxInAnyMonth = transactions.some((tx) => tx.category_id === catId);
+    if (!hasTxInAnyMonth) return true;
+
+    return visibleEmptyCatIds.has(catId);
   };
 
   const {
@@ -124,7 +254,7 @@ export default function Dashboard() {
     addPayment: addDebtPayment,
     updatePayment: updateDebtPayment,
     deletePayment: deleteDebtPayment,
-    importDebtsBatch
+    importDebtsBatch,
   } = useDebts();
 
   // Modal de Criar / Editar Dívida ou Valor a Receber
@@ -162,10 +292,6 @@ export default function Dashboard() {
     }
     setIsDebtModalOpen(false);
   };
-
-  // Filtros e Totais do Mês Selecionado
-  const currentMonthPrefix = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}`;
-  const currentMonthLabel = formatMonthYear(currentDate).split(" de ")[0].toUpperCase();
 
   const debtsList = useMemo(
     () => debtItems.filter((i) => i.type === "debt"),
@@ -302,6 +428,18 @@ export default function Dashboard() {
     }
   }, [loadingCategories]);
 
+  const visibleIncomeCategories = categories.filter(
+    (cat) => cat.type === "income" && shouldShowCategoryInMonth(cat.id)
+  );
+
+  const visibleExpenseCategories = categories
+    .filter((cat) => (cat.type === "expense" || !cat.type) && shouldShowCategoryInMonth(cat.id))
+    .sort((a, b) => Number(Boolean(b.is_fixed)) - Number(Boolean(a.is_fixed)));
+
+  const visibleInvestmentCategories = categories.filter(
+    (cat) => cat.type === "investment" && shouldShowCategoryInMonth(cat.id)
+  );
+
   return (
     <div className="min-h-screen flex flex-col animate-in fade-in duration-500 pb-20">
       {/* 1. TOP BAR (Cabeçalho) */}
@@ -417,6 +555,7 @@ export default function Dashboard() {
               </div>
             </div>
           )}
+
         {/* Cartões de Resumo */}
         <SummaryCards {...summary} />
 
@@ -431,39 +570,37 @@ export default function Dashboard() {
           <section>
             <h2 className="text-sm font-bold uppercase tracking-wider text-income mb-4">Receitas</h2>
             <div className="space-y-3">
-              {categories.filter((cat) => cat.type === "income").length === 0 ? (
-                <p className="text-xs text-muted-foreground">Nenhuma receita criada.</p>
+              {visibleIncomeCategories.length === 0 ? (
+                <p className="text-xs text-muted-foreground">Nenhuma receita neste mês.</p>
               ) : (
-                categories
-                  .filter((cat) => cat.type === "income")
-                  .map((cat) => {
-                    const catTransactions = transactions.filter(
-                      (tx) => tx.category_id === cat.id && tx.date.startsWith(currentMonthPrefix)
-                    );
-                    const catTotal = catTransactions.reduce((acc, curr) => acc + Number(curr.amount), 0);
+                visibleIncomeCategories.map((cat) => {
+                  const catTransactions = transactions.filter(
+                    (tx) => tx.category_id === cat.id && tx.date.startsWith(currentMonthPrefix)
+                  );
+                  const catTotal = catTransactions.reduce((acc, curr) => acc + Number(curr.amount), 0);
 
-                    return (
-                      <TransactionRow
-                        key={cat.id}
-                        id={cat.id}
-                        title={cat.name}
-                        type={cat.type || "expense"}
-                        amount={catTotal}
-                        color="var(--income)"
-                        amountColor="var(--income)"
-                        iconName={cat.icon}
-                        transactions={catTransactions}
-                        membersById={membersById}
-                        onDelete={() => handleDeleteCategory(cat.id, cat.name)}
-                        onAddTransaction={handleAddTransaction}
-                        onUpdateTransaction={handleUpdateTransaction}
-                        onDeleteTransaction={handleDeleteTransaction}
-                        onToggleStatus={toggleTransactionStatus}
-                        isFixed={cat.is_fixed}
-                        onToggleFixed={() => toggleCategoryFixed(cat.id, !!cat.is_fixed)}
-                      />
-                    );
-                  })
+                  return (
+                    <TransactionRow
+                      key={cat.id}
+                      id={cat.id}
+                      title={cat.name}
+                      type={cat.type || "expense"}
+                      amount={catTotal}
+                      color="var(--income)"
+                      amountColor="var(--income)"
+                      iconName={cat.icon}
+                      transactions={catTransactions}
+                      membersById={membersById}
+                      onDelete={() => handleDeleteCategory(cat.id, cat.name)}
+                      onAddTransaction={handleAddTransaction}
+                      onUpdateTransaction={handleUpdateTransaction}
+                      onDeleteTransaction={handleDeleteTransaction}
+                      onToggleStatus={toggleTransactionStatus}
+                      isFixed={cat.is_fixed}
+                      onToggleFixed={() => toggleCategoryFixed(cat.id, !!cat.is_fixed)}
+                    />
+                  );
+                })
               )}
             </div>
           </section>
@@ -559,16 +696,40 @@ export default function Dashboard() {
             <Dialog
               isOpen={isDeleteModalOpen}
               onClose={() => setIsDeleteModalOpen(false)}
-              title="Excluir Categoria"
+              title="Excluir Lançamento do Mês"
             >
               <div className="space-y-5 mt-2">
                 <p className="text-sm text-muted-foreground">
-                  Tem a certeza que deseja excluir a categoria{" "}
-                  <strong className="text-foreground">"{categoryToDelete?.name}"</strong>? Esta ação não pode ser desfeita.
+                  {categoryToDelete?.hasOtherMonths ? (
+                    <>
+                      Deseja excluir{" "}
+                      <strong className="text-foreground">"{categoryToDelete?.name}"</strong>{" "}
+                      apenas de <strong className="text-foreground">{formatMonthYear(currentDate)}</strong>?
+                      Os lançamentos dos meses anteriores e de outros meses serão mantidos.
+                    </>
+                  ) : (
+                    <>
+                      Tem certeza que deseja excluir{" "}
+                      <strong className="text-foreground">"{categoryToDelete?.name}"</strong> de{" "}
+                      <strong className="text-foreground">{formatMonthYear(currentDate)}</strong>?
+                    </>
+                  )}
                 </p>
 
-                <div className="flex justify-end gap-3 pt-4">
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-4">
+                  {categoryToDelete?.hasOtherMonths && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="cursor-pointer text-xs text-destructive hover:text-destructive hover:bg-destructive/10 mr-auto"
+                      onClick={confirmDeleteCategoryAllMonths}
+                    >
+                      Excluir de todos os meses
+                    </Button>
+                  )}
+
                   <Button
+                    type="button"
                     variant="ghost"
                     className="cursor-pointer hover:bg-transparent hover:text-foreground/80 font-medium"
                     onClick={() => setIsDeleteModalOpen(false)}
@@ -576,10 +737,11 @@ export default function Dashboard() {
                     Cancelar
                   </Button>
                   <Button
+                    type="button"
                     className="cursor-pointer font-medium px-6 rounded-xl bg-destructive hover:bg-destructive/90 text-destructive-foreground border-none"
-                    onClick={confirmDeleteCategory}
+                    onClick={confirmDeleteCategoryMonthOnly}
                   >
-                    Excluir
+                    {categoryToDelete?.hasOtherMonths ? "Excluir deste mês" : "Excluir"}
                   </Button>
                 </div>
               </div>
@@ -587,42 +749,39 @@ export default function Dashboard() {
 
             {/* Lista de Categorias de Gastos */}
             <div className="space-y-3">
-              {categories.filter((cat) => cat.type === "expense" || !cat.type).length === 0 ? (
+              {visibleExpenseCategories.length === 0 ? (
                 <div className="text-center py-6 text-sm text-muted-foreground bg-card/30 rounded-2xl border border-border/50">
-                  Nenhum gasto criado. Clique em "+ Nova categoria" para começar.
+                  Nenhum gasto neste mês. Clique em "+ Nova categoria" para começar.
                 </div>
               ) : (
-                categories
-                  .filter((cat) => cat.type === "expense" || !cat.type)
-                  .sort((a, b) => Number(Boolean(b.is_fixed)) - Number(Boolean(a.is_fixed)))
-                  .map((cat) => {
-                    const catTransactions = transactions.filter(
-                      (tx) => tx.category_id === cat.id && tx.date.startsWith(currentMonthPrefix)
-                    );
-                    const catTotal = catTransactions.reduce((acc, curr) => acc + Number(curr.amount), 0);
+                visibleExpenseCategories.map((cat) => {
+                  const catTransactions = transactions.filter(
+                    (tx) => tx.category_id === cat.id && tx.date.startsWith(currentMonthPrefix)
+                  );
+                  const catTotal = catTransactions.reduce((acc, curr) => acc + Number(curr.amount), 0);
 
-                    return (
-                      <TransactionRow
-                        key={cat.id}
-                        id={cat.id}
-                        title={cat.name}
-                        type={cat.type || "expense"}
-                        amount={catTotal}
-                        color="var(--income)"
-                        amountColor="var(--income)"
-                        iconName={cat.icon}
-                        transactions={catTransactions}
-                        membersById={membersById}
-                        onDelete={() => handleDeleteCategory(cat.id, cat.name)}
-                        onAddTransaction={handleAddTransaction}
-                        onUpdateTransaction={handleUpdateTransaction}
-                        onDeleteTransaction={handleDeleteTransaction}
-                        onToggleStatus={toggleTransactionStatus}
-                        isFixed={cat.is_fixed}
-                        onToggleFixed={() => toggleCategoryFixed(cat.id, !!cat.is_fixed)}
-                      />
-                    );
-                  })
+                  return (
+                    <TransactionRow
+                      key={cat.id}
+                      id={cat.id}
+                      title={cat.name}
+                      type={cat.type || "expense"}
+                      amount={catTotal}
+                      color="var(--income)"
+                      amountColor="var(--income)"
+                      iconName={cat.icon}
+                      transactions={catTransactions}
+                      membersById={membersById}
+                      onDelete={() => handleDeleteCategory(cat.id, cat.name)}
+                      onAddTransaction={handleAddTransaction}
+                      onUpdateTransaction={handleUpdateTransaction}
+                      onDeleteTransaction={handleDeleteTransaction}
+                      onToggleStatus={toggleTransactionStatus}
+                      isFixed={cat.is_fixed}
+                      onToggleFixed={() => toggleCategoryFixed(cat.id, !!cat.is_fixed)}
+                    />
+                  );
+                })
               )}
             </div>
           </section>
@@ -633,39 +792,37 @@ export default function Dashboard() {
       <section className="px-6 mb-8">
         <h2 className="text-sm font-bold uppercase tracking-wider text-[#38bdf8] mb-4">Investimentos</h2>
         <div className="space-y-3">
-          {categories.filter((cat) => cat.type === "investment").length === 0 ? (
-            <p className="text-xs text-muted-foreground">Nenhum investimento criado.</p>
+          {visibleInvestmentCategories.length === 0 ? (
+            <p className="text-xs text-muted-foreground">Nenhum investimento neste mês.</p>
           ) : (
-            categories
-              .filter((cat) => cat.type === "investment")
-              .map((cat) => {
-                const catTransactions = transactions.filter(
-                  (tx) => tx.category_id === cat.id && tx.date.startsWith(currentMonthPrefix)
-                );
-                const catTotal = catTransactions.reduce((acc, curr) => acc + Number(curr.amount), 0);
+            visibleInvestmentCategories.map((cat) => {
+              const catTransactions = transactions.filter(
+                (tx) => tx.category_id === cat.id && tx.date.startsWith(currentMonthPrefix)
+              );
+              const catTotal = catTransactions.reduce((acc, curr) => acc + Number(curr.amount), 0);
 
-                return (
-                  <TransactionRow
-                    key={cat.id}
-                    id={cat.id}
-                    title={cat.name}
-                    type={cat.type || "expense"}
-                    amount={catTotal}
-                    color="var(--income)"
-                    amountColor="var(--income)"
-                    iconName={cat.icon}
-                    transactions={catTransactions}
-                    membersById={membersById}
-                    onDelete={() => handleDeleteCategory(cat.id, cat.name)}
-                    onAddTransaction={handleAddTransaction}
-                    onUpdateTransaction={handleUpdateTransaction}
-                    onDeleteTransaction={handleDeleteTransaction}
-                    onToggleStatus={toggleTransactionStatus}
-                    isFixed={cat.is_fixed}
-                    onToggleFixed={() => toggleCategoryFixed(cat.id, !!cat.is_fixed)}
-                  />
-                );
-              })
+              return (
+                <TransactionRow
+                  key={cat.id}
+                  id={cat.id}
+                  title={cat.name}
+                  type={cat.type || "expense"}
+                  amount={catTotal}
+                  color="var(--income)"
+                  amountColor="var(--income)"
+                  iconName={cat.icon}
+                  transactions={catTransactions}
+                  membersById={membersById}
+                  onDelete={() => handleDeleteCategory(cat.id, cat.name)}
+                  onAddTransaction={handleAddTransaction}
+                  onUpdateTransaction={handleUpdateTransaction}
+                  onDeleteTransaction={handleDeleteTransaction}
+                  onToggleStatus={toggleTransactionStatus}
+                  isFixed={cat.is_fixed}
+                  onToggleFixed={() => toggleCategoryFixed(cat.id, !!cat.is_fixed)}
+                />
+              );
+            })
           )}
         </div>
       </section>
