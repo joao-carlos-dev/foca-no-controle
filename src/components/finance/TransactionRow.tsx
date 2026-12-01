@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   ChevronRight,
   ChevronDown,
@@ -44,6 +44,7 @@ interface TransactionRowProps {
   isFixed?: boolean;
   isRecurring?: boolean;
   amountColor?: string;
+  currentMonthPrefix?: string;
   onDelete?: () => void;
   onAddTransaction?: (
     categoryId: string,
@@ -78,6 +79,21 @@ function getLocalTodayStr() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
+// Retorna a data padrão dentro do mês selecionado na Dashboard
+function getDefaultDateForMonth(monthPrefix?: string) {
+  const now = new Date();
+  const todayPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+
+  if (!monthPrefix || monthPrefix === todayPrefix) {
+    return `${todayPrefix}-${String(now.getDate()).padStart(2, "0")}`;
+  }
+
+  const [y, m] = monthPrefix.split("-").map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  const safeDay = Math.min(now.getDate(), lastDay);
+  return `${monthPrefix}-${String(safeDay).padStart(2, "0")}`;
+}
+
 function formatDateTimeBR(iso?: string | null) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -99,6 +115,7 @@ export function TransactionRow({
   type,
   isFixed,
   amountColor,
+  currentMonthPrefix,
   onDelete,
   onAddTransaction,
   onUpdateTransaction,
@@ -115,12 +132,16 @@ export function TransactionRow({
 
   const [newAmount, setNewAmount] = useState<number>(0);
   const [newNote, setNewNote] = useState("");
-  const [newDate, setNewDate] = useState(getLocalTodayStr);
+  const [newDate, setNewDate] = useState(() => getDefaultDateForMonth(currentMonthPrefix));
 
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
   const [editAmount, setEditAmount] = useState<number>(0);
   const [editNote, setEditNote] = useState("");
   const [editDate, setEditDate] = useState("");
+
+  useEffect(() => {
+    setNewDate(getDefaultDateForMonth(currentMonthPrefix));
+  }, [currentMonthPrefix]);
 
   const todayStr = getLocalTodayStr();
 
@@ -184,6 +205,7 @@ export function TransactionRow({
         setIsAdding(false);
         setNewAmount(0);
         setNewNote("");
+        setNewDate(getDefaultDateForMonth(currentMonthPrefix));
       }
     }
   };
@@ -454,7 +476,10 @@ export function TransactionRow({
                   <Check className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => setIsAdding(false)}
+                  onClick={() => {
+                    setIsAdding(false);
+                    setNewDate(getDefaultDateForMonth(currentMonthPrefix));
+                  }}
                   className="w-8 h-8 rounded-full bg-destructive/10 text-destructive flex items-center justify-center hover:bg-destructive/20 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -463,7 +488,10 @@ export function TransactionRow({
             </div>
           ) : (
             <button
-              onClick={() => setIsAdding(true)}
+              onClick={() => {
+                setNewDate(getDefaultDateForMonth(currentMonthPrefix));
+                setIsAdding(true);
+              }}
               className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-2 mt-2 px-2 py-1 rounded-md transition-colors cursor-pointer"
             >
               + Adicionar lançamento

@@ -62,11 +62,23 @@ export default function Dashboard() {
     hasOtherMonths: boolean;
   } | null>(null);
 
-  // Mantém categorias recém-criadas ou esvaziadas manualmente visíveis na sessão atual
-  const [visibleEmptyCatIds, setVisibleEmptyCatIds] = useState<Set<string>>(new Set());
+  // Guarda "categoryId::YYYY-MM" para mostrar categorias vazias apenas no mês em que foram criadas/esvaziadas
+  const [visibleEmptyKeys, setVisibleEmptyKeys] = useState<Set<string>>(new Set());
 
   const currentMonthPrefix = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}`;
   const currentMonthLabel = formatMonthYear(currentDate).split(" de ")[0].toUpperCase();
+
+  const addVisibleEmptyForMonth = (catId: string, monthPrefix: string) => {
+    setVisibleEmptyKeys((prev) => new Set(prev).add(`${catId}::${monthPrefix}`));
+  };
+
+  const removeVisibleEmptyForMonth = (catId: string, monthPrefix: string) => {
+    setVisibleEmptyKeys((prev) => {
+      const next = new Set(prev);
+      next.delete(`${catId}::${monthPrefix}`);
+      return next;
+    });
+  };
 
   const markFixedSkippedForMonth = (categoryId: string, monthPrefix: string) => {
     try {
@@ -108,7 +120,7 @@ export default function Dashboard() {
 
     if (existingSameCat) {
       unmarkFixedSkippedForMonth(existingSameCat.id, currentMonthPrefix);
-      setVisibleEmptyCatIds((prev) => new Set(prev).add(existingSameCat.id));
+      addVisibleEmptyForMonth(existingSameCat.id, currentMonthPrefix);
       setNewCatName("");
       setNewCatType("expense");
       setNewCatParent("");
@@ -127,7 +139,7 @@ export default function Dashboard() {
     );
 
     if (result) {
-      setVisibleEmptyCatIds((prev) => new Set(prev).add(result.id));
+      addVisibleEmptyForMonth(result.id, currentMonthPrefix);
       setNewCatName("");
       setNewCatType("expense");
       setNewCatParent("");
@@ -158,12 +170,7 @@ export default function Dashboard() {
 
     // Impede que um gasto FIXO seja recriado automaticamente neste mês
     markFixedSkippedForMonth(id, currentMonthPrefix);
-
-    setVisibleEmptyCatIds((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
+    removeVisibleEmptyForMonth(id, currentMonthPrefix);
 
     // Se não existir nenhum lançamento em outros meses, remove a categoria órfã
     if (!hasOtherMonths) {
@@ -180,9 +187,11 @@ export default function Dashboard() {
 
     const success = await deleteCategory(categoryToDelete.id);
     if (success) {
-      setVisibleEmptyCatIds((prev) => {
-        const next = new Set(prev);
-        next.delete(categoryToDelete.id);
+      setVisibleEmptyKeys((prev) => {
+        const next = new Set<string>();
+        prev.forEach((key) => {
+          if (!key.startsWith(`${categoryToDelete.id}::`)) next.add(key);
+        });
         return next;
       });
       setIsDeleteModalOpen(false);
@@ -199,7 +208,9 @@ export default function Dashboard() {
   ) => {
     const result = await addTransaction(categoryId, note, amount, date, type);
     if (result) {
-      unmarkFixedSkippedForMonth(categoryId, date.slice(0, 7));
+      const txMonthPrefix = date.slice(0, 7);
+      unmarkFixedSkippedForMonth(categoryId, txMonthPrefix);
+      removeVisibleEmptyForMonth(categoryId, txMonthPrefix);
     }
     return !!result;
   };
@@ -224,8 +235,8 @@ export default function Dashboard() {
 
       if (remainingInMonth.length === 0) {
         markFixedSkippedForMonth(targetTx.category_id, txMonthPrefix);
-        // Mantém a linha visível em R$ 0,00 caso o usuário queira relançar na hora
-        setVisibleEmptyCatIds((prev) => new Set(prev).add(targetTx.category_id));
+        // Mantém a linha visível em R$ 0,00 apenas neste mês caso queira relançar na hora
+        addVisibleEmptyForMonth(targetTx.category_id, txMonthPrefix);
       }
     }
 
@@ -238,11 +249,7 @@ export default function Dashboard() {
     );
     if (hasTxInCurrentMonth) return true;
 
-    // Mostra se for uma categoria nova sem nenhum lançamento em nenhum mês ainda
-    const hasTxInAnyMonth = transactions.some((tx) => tx.category_id === catId);
-    if (!hasTxInAnyMonth) return true;
-
-    return visibleEmptyCatIds.has(catId);
+    return visibleEmptyKeys.has(`${catId}::${currentMonthPrefix}`);
   };
 
   const {
@@ -591,6 +598,7 @@ export default function Dashboard() {
                       iconName={cat.icon}
                       transactions={catTransactions}
                       membersById={membersById}
+                      currentMonthPrefix={currentMonthPrefix}
                       onDelete={() => handleDeleteCategory(cat.id, cat.name)}
                       onAddTransaction={handleAddTransaction}
                       onUpdateTransaction={handleUpdateTransaction}
@@ -772,6 +780,7 @@ export default function Dashboard() {
                       iconName={cat.icon}
                       transactions={catTransactions}
                       membersById={membersById}
+                      currentMonthPrefix={currentMonthPrefix}
                       onDelete={() => handleDeleteCategory(cat.id, cat.name)}
                       onAddTransaction={handleAddTransaction}
                       onUpdateTransaction={handleUpdateTransaction}
@@ -813,6 +822,7 @@ export default function Dashboard() {
                   iconName={cat.icon}
                   transactions={catTransactions}
                   membersById={membersById}
+                  currentMonthPrefix={currentMonthPrefix}
                   onDelete={() => handleDeleteCategory(cat.id, cat.name)}
                   onAddTransaction={handleAddTransaction}
                   onUpdateTransaction={handleUpdateTransaction}
